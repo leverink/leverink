@@ -123,6 +123,17 @@ Config load_config(const std::string& path) {
     throw std::runtime_error(std::string("config: invalid JSON: ") + e.what());
   }
   Config c = parse_config(j);
+  // Environment overrides, for container platforms that inject settings.
+  if (const char* port = std::getenv("PORT")) {
+    const std::string p = port;
+    if (p.empty() || p.size() > 5 || p.find_first_not_of("0123456789") != std::string::npos ||
+        std::stoi(p) <= 0 || std::stoi(p) > 65535)
+      throw std::runtime_error("PORT must be a number between 1 and 65535");
+    c.port = std::stoi(p);
+    c.host = "0.0.0.0";  // a platform-assigned port implies external traffic
+  }
+  if (const char* host = std::getenv("LEVERINK_HOST")) c.host = host;
+  if (const char* db = std::getenv("LEVERINK_DATABASE_PATH")) c.database_path = db;
   if (const char* key = std::getenv("LEVERINK_INGEST_KEY")) c.ingest_key = key;
   if (!c.ingest_key.empty() && c.ingest_key.size() < 32)
     throw std::runtime_error("LEVERINK_INGEST_KEY must be at least 32 characters");

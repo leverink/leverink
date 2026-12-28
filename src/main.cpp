@@ -25,7 +25,11 @@ void usage() {
                "                           (development only; never use in production)\n"
                "  --help                   Show this help\n\n"
                "Environment:\n"
-               "  LEVERINK_INGEST_KEY      Shared secret for the /internal ingest API (>= 32 chars)\n";
+               "  LEVERINK_INGEST_KEY      Shared secret for the /internal ingest API (>= 32 chars)\n"
+               "  PORT                     Listen port (also binds 0.0.0.0); overrides the config\n"
+               "  LEVERINK_HOST            Listen address; overrides the config\n"
+               "  LEVERINK_DATABASE_PATH   SQLite file path; overrides the config\n"
+               "  LEVERINK_ALLOW_EXAMPLE_SPECS=1   Same as --allow-example-specs\n";
 }
 
 }  // namespace
@@ -53,6 +57,8 @@ int main(int argc, char** argv) {
       return EXIT_FAILURE;
     }
   }
+  if (const char* e = std::getenv("LEVERINK_ALLOW_EXAMPLE_SPECS"); e && std::string(e) == "1")
+    allow_example_specs = true;
   if (config_path.empty()) {
     usage();
     return EXIT_FAILURE;
