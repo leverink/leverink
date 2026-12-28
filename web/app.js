@@ -440,7 +440,6 @@
       menu.className = 'menu';
       menu.innerHTML = `<a href="/trader/${esc(state.address)}" data-link>My profile</a>
         <a href="/portfolio" data-link>Portfolio</a>
-        <a href="/rewards" data-link>Referrals</a>
         <button id="signout">Disconnect</button>`;
       el.append(menu);
       $('#signout').onclick = () => signOut(false);
@@ -1363,6 +1362,14 @@
     }, 15000);
   }
 
+  // Leaderboard and Rewards are parked behind a "coming soon" page until they
+  // are backed by real data and a funded reward program. Set to false to restore.
+  const SOON = true;
+  const viewSoon = (title, line) => async () => {
+    app.innerHTML = `<div class="view"><div class="head"><div><h1>${esc(title)} <span class="tag mute">Coming soon</span></h1><p>${esc(line)}</p></div></div>
+      ${panel(esc(title), empty('Coming soon', 'This is not live yet. We will not show numbers here until they are real.') + '<p style="text-align:center;margin-top:14px"><a class="btn" href="/trade" data-link>Go to Trade</a></p>')}</div>`;
+  };
+
   async function viewLeaderboard(alive) {
     const q = new URLSearchParams(location.search);
     const period = q.get('period') || 'weekly';
@@ -1518,7 +1525,7 @@
   }
 
   const DOCS = [
-    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets, charts and order books, a watchlist, trader leaderboards and profiles, and a referral program.</p>
+    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets, charts and order books, and a watchlist. A leaderboard and a rewards program are coming soon.</p>
       <ol><li>Open <a href="/markets" data-link>Markets</a> to see live prices for the top 100 perpetual markets.</li>
       <li>Press <b>Connect wallet</b> and sign the free message to create your account.</li>
       <li>Star markets to build your <a href="/watchlist" data-link>Watchlist</a>, and open any market to see its chart.</li></ol>`],
@@ -1544,20 +1551,15 @@
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
       <li>It also shows the USDC and ETH your wallet holds on Ink. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
       <li>Tokens on other networks are not shown.</li></ul>`],
-    ['leaderboard', 'Leaderboard', `<ul><li>Weekly boards start Monday 00:00 UTC, monthly boards on the 1st, and all-time covers every trade.</li>
-      <li>Rank by realized PnL, volume, ROI, win rate or number of trades; filter by market or minimum trades.</li>
-      <li>Rankings are built only from real LEVERINK trades, so the board stays empty until trading is switched on.</li>
-      <li>ROI is shown only when margin is known for every closed trade. Otherwise it reads <code>n/a</code> — it is never estimated.</li></ul>`],
+    ['leaderboard', 'Leaderboard', `<p>The leaderboard is coming soon. It will rank traders only from real, verified LEVERINK trades, and it will stay empty until those exist.</p>`],
     ['profiles', 'Trader profiles', `<ul><li>Every wallet has a shareable page at <code>/trader/0x…</code> with verified statistics, most-traded markets, badges and history.</li>
       <li>Usernames and avatars are chosen by the owner and marked <span class="tag mute">Self-reported</span>.</li>
       <li>Use <b>Edit profile</b> to hide your profile. Hidden traders keep their rank but show no address or name.</li></ul>`],
     ['watchlist', 'Watchlist', `<ul><li>Press ★ on any market to track it.</li>
       <li>Signed in, your list is saved to your account. Signed out, it is kept in this browser and merged when you connect.</li>
       <li>Markets you open are listed under Recently viewed.</li></ul>`],
-    ['referrals', 'Referrals', `<ul><li>Each account has one referral code and link, found under <a href="/rewards" data-link>Rewards</a>.</li>
-      <li>A referrer can be set once and cannot be changed. Only trades made afterwards count.</li>
-      <li><b>Fee rebates are not active.</b> No reward rate has been set and nothing is payable until a fee-sharing mechanism is live.</li></ul>`],
-    ['faq', 'FAQ', `<p><b>Why is the leaderboard empty?</b><br>It only counts trades that have been indexed for LEVERINK, and that indexing is not running yet.</p>
+    ['referrals', 'Referrals', `<p>Referral links and rewards are coming soon. No reward is promised or payable until a program is announced.</p>`],
+    ['faq', 'FAQ', `<p><b>Where are the leaderboard and rewards?</b><br>Coming soon. We will not show rankings or rewards until they are backed by real data.</p>
       <p><b>Are the prices real?</b><br>Yes. They are live prices from an external exchange market-data feed. LEVERINK does not generate or adjust them.</p>
       <p><b>Does connecting my wallet cost anything?</b><br>No. You sign a message; no transaction is sent.</p>
       <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
@@ -1606,9 +1608,9 @@
     [/^\/(?:markets)?$/, viewMarkets, 'markets'],
     [/^\/trade(?:\/([A-Za-z0-9-]{3,24}))?$/, viewTrade, 'trade'],
     [/^\/portfolio$/, viewPortfolio, 'portfolio'],
-    [/^\/leaderboard$/, viewLeaderboard, 'leaderboard'],
+    [/^\/leaderboard$/, SOON ? viewSoon('Leaderboard', 'Rankings built only from real, verified LEVERINK trades.') : viewLeaderboard, 'leaderboard'],
     [/^\/watchlist$/, viewWatchlist, 'watchlist'],
-    [/^\/rewards$/, viewRewards, 'rewards'],
+    [/^\/rewards$/, SOON ? viewSoon('Rewards', 'Referral links and rewards for traders.') : viewRewards, 'rewards'],
     [/^\/docs$/, viewDocs, 'docs'],
     [/^\/terms$/, viewTerms, ''],
     [/^\/trader\/(0x[0-9a-fA-F]{40})$/, viewTrader, 'leaderboard'],
