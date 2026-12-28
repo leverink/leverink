@@ -1,4 +1,4 @@
-# LEVERINK — ecosystem backend (C++20)
+# LEVERINK — ecosystem backend (C++20) 
 
 `leverinkd` is the server behind LEVERINK's premium features:
 
