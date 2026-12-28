@@ -79,7 +79,7 @@
     if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
     if (n >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
     if (n >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
-    return '$' + n.toFixed(0);
+    return '$' + n.toFixed(2);
   };
   const fmtPct = (n, dp = 2) => (Number.isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(dp) + '%' : '—');
   const numCls = (n) => (!Number.isFinite(n) || n === 0 ? '' : n > 0 ? 'pos' : 'neg');
@@ -423,7 +423,21 @@
   }
   document.addEventListener('click', () => { const m = $('#wallet .menu'); if (m) m.remove(); });
 
+  const TERMS_VERSION = '2026-12-28';
   function openConnect() {
+    if (store.get('lv_terms', null) === TERMS_VERSION) { openWalletList(); return; }
+    const dlg = modal(`<h2>Terms of Use and Privacy</h2>
+      <p class="dim">To continue, review and accept the following:</p>
+      <label class="check" style="margin:12px 0;align-items:flex-start"><input type="checkbox" id="t1"><span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms of Use</a> and <a href="/terms#privacy" target="_blank" rel="noopener">Privacy Notice</a>.</span></label>
+      <label class="check" style="margin:12px 0;align-items:flex-start"><input type="checkbox" id="t2"><span>I understand this site stores a sign-in token and my preferences in this browser, and that trading with leverage can lose money.</span></label>
+      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Decline</button><button id="taccept" disabled>Accept</button></div>`);
+    const sync = () => { $('#taccept', dlg).disabled = !($('#t1', dlg).checked && $('#t2', dlg).checked); };
+    $('#t1', dlg).onchange = sync;
+    $('#t2', dlg).onchange = sync;
+    $('#taccept', dlg).onclick = () => { store.set('lv_terms', TERMS_VERSION); openWalletList(); };
+  }
+
+  function openWalletList() {
     const installed = wallets();
     const have = installed.map((w) => w.info.name.toLowerCase());
     const others = POPULAR_WALLETS.filter(([name]) => !have.some((h) => h.includes(name.toLowerCase().split(' ')[0])));
@@ -444,11 +458,12 @@
         </div>
       </div>`, true);
     $$('[data-wallet]', dlg).forEach((btn) => {
-      btn.onclick = () => signIn(installed[Number(btn.dataset.wallet)].provider, btn);
+      const w = installed[Number(btn.dataset.wallet)];
+      btn.onclick = () => signIn(w.provider, btn, w.info);
     });
   }
 
-  async function signIn(provider, btn) {
+  async function signIn(provider, btn, info) {
     btn.disabled = true;
     try {
       const accounts = await provider.request({ method: 'eth_requestAccounts' });
@@ -463,6 +478,7 @@
       state.address = session.address;
       store.set('lv_token', state.token);
       store.set('lv_addr', state.address);
+      store.set('lv_wallet', (info && (info.rdns || info.name)) || null);
       closeModal();
       await mergeLocalWatchlist();
       toast('Wallet connected');
@@ -492,11 +508,29 @@
     `<div class="empty"><b>Wallet required</b>Connect your wallet to ${esc(what)}.<div style="margin-top:14px"><button data-connect>Connect wallet</button></div></div>`;
 
   // ------------------------------------------------- wallet balances (read-only)
-  async function arbCall(method, params) {
+  // The provider of the wallet used to sign in, if it is still available.
+  function currentProvider() {
+    const id = store.get('lv_wallet', null);
+    const hit = state.providers.find((p) => (p.info.rdns || p.info.name) === id);
+    return hit ? hit.provider : window.ethereum || null;
+  }
+  async function arbRpc(method, params) {
     const res = await fetch(ARBITRUM.rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
     const j = await res.json();
-    if (!res.ok || j.error || typeof j.result !== 'string') throw new Error('Wallet balance lookup failed');
+    if (!res.ok || j.error || typeof j.result !== 'string') throw new Error('rpc');
     return j.result;
+  }
+  // Public RPC first (with one retry), then the user's own wallet if it is on Arbitrum.
+  async function arbCall(method, params) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try { return await arbRpc(method, params); } catch { await new Promise((r) => setTimeout(r, 700)); }
+    }
+    const provider = currentProvider();
+    if (provider) {
+      const chain = await provider.request({ method: 'eth_chainId' });
+      if (String(chain).toLowerCase() === ARBITRUM.chainId) return provider.request({ method, params });
+    }
+    throw new Error('Wallet balance lookup failed');
   }
   // Formats a hex integer with `decimals` as a decimal string, without floats.
   function unitsFromHex(hex, decimals, show) {
@@ -505,13 +539,17 @@
     const frac = (v % base).toString().padStart(decimals, '0').slice(0, show);
     return (v / base).toString() + (show ? '.' + frac : '');
   }
+  const walletCache = { address: null, at: 0, value: null };
   async function loadWallet(address) {
+    if (walletCache.address === address && Date.now() - walletCache.at < 20000) return walletCache.value;
     const padded = '0x70a08231' + '0'.repeat(24) + address.slice(2).toLowerCase(); // balanceOf(address)
     const [usdc, eth] = await Promise.all([
       arbCall('eth_call', [{ to: ARBITRUM.usdc, data: padded }, 'latest']),
       arbCall('eth_getBalance', [address, 'latest']),
     ]);
-    return { usdc: unitsFromHex(usdc, 6, 2), eth: unitsFromHex(eth, 18, 5) };
+    const value = { usdc: unitsFromHex(usdc, 6, 2), eth: unitsFromHex(eth, 18, 5) };
+    Object.assign(walletCache, { address, at: Date.now(), value });
+    return value;
   }
   // Asks the wallet to move to Arbitrum One. Never blocks sign-in if refused.
   async function switchToArbitrum(provider) {
@@ -833,6 +871,7 @@
           <div class="kv"><span>Order value</span><b id="o-value">—</b></div>
           <div class="kv"><span>Max leverage</span><b>${esc(coin.maxLeverage)}x</b></div>
           <button id="o-submit"></button>
+          <a class="btn ghost" id="o-deposit" href="https://app.hyperliquid.xyz/" target="_blank" rel="noopener noreferrer" hidden>Deposit USDC</a>
           <p class="note" id="o-note"></p>
         </section>
       </div>
@@ -857,9 +896,10 @@
       } else {
         submit.disabled = true;
         submit.textContent = (ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short') + ' — not enabled';
-        $('#o-note').textContent = ticket.walletOnly
-          ? 'Your USDC is in your wallet. It has to be deposited into your trading account before it can be traded, and deposits and order sending are not switched on yet.'
-          : 'Order sending is not switched on yet, so this button is disabled. No order is placed.';
+        $('#o-deposit').hidden = ticket.trading > 0;
+        $('#o-note').textContent = ticket.trading > 0
+          ? 'Order sending is not switched on yet, so this button is disabled. No order is placed.'
+          : 'Trading uses USDC held in your trading account, not in your wallet. Deposit on the exchange with this same wallet and the balance appears here. Order sending is not switched on yet.';
       }
     };
     submit.onclick = () => { if (!state.token) openConnect(); };
@@ -1162,6 +1202,32 @@
       <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
   ];
 
+  function viewTerms() {
+    app.innerHTML = `<div class="view"><div class="head"><div><h1>Terms of Use</h1><p>Last updated 28 December 2026.</p></div></div>
+      <div class="panel docs">
+        <section><h2>1. What LEVERINK is</h2><p>LEVERINK is a website that shows market information and account tools for perpetual markets. It is an interface. LEVERINK does not hold, custody or control your funds, and it is not a broker, an exchange or an adviser.</p></section>
+        <section><h2>2. Who may use it</h2><ul><li>You must be at least 18 and legally able to agree to these terms.</li>
+          <li>You are responsible for making sure that using this site, and trading leveraged crypto products, is lawful where you live. Do not use the site where it is not.</li></ul></section>
+        <section><h2>3. Risk</h2><ul><li>Crypto prices are volatile. Trading with leverage can lose your entire position quickly.</li>
+          <li>Nothing on this site is financial, investment, legal or tax advice, or a recommendation to trade.</li></ul></section>
+        <section><h2>4. Market data</h2><p>Prices, charts, order books and trade lists come from third-party market data. They are provided as-is, may be delayed, interrupted or wrong, and are not offers to buy or sell.</p></section>
+        <section><h2>5. Your wallet and account</h2><ul><li>You sign in by signing a message with your wallet. You are solely responsible for your wallet, keys and devices.</li>
+          <li>LEVERINK will never ask for your private key or seed phrase.</li>
+          <li>Trading balances shown here are held by the exchange your wallet deposited to, under that exchange's own terms, not by LEVERINK.</li>
+          <li>Usernames and avatars must not impersonate others or be unlawful or abusive. We may remove them.</li></ul></section>
+        <section><h2>6. Leaderboards and profiles</h2><p>Trading statistics linked to a wallet address may be shown publicly. You can hide your profile from <b>Edit profile</b>.</p></section>
+        <section><h2>7. Referrals</h2><p>Referral links are tracked, but no reward is promised. Fee rebates are not active and nothing is payable unless and until a program is announced.</p></section>
+        <section><h2>8. No warranty and liability</h2><p>The site is provided "as is" and "as available". To the fullest extent the law allows, LEVERINK is not liable for losses arising from use of the site, including trading losses, inaccurate data, downtime or third-party services.</p></section>
+        <section><h2>9. Changes</h2><p>These terms may be updated. The date above shows the latest version, and continued use means you accept it.</p></section>
+        <section id="doc-privacy"><h2>Privacy and cookies</h2><ul>
+          <li><b>What we store:</b> your wallet address, and anything you save: username, avatar link, profile visibility, watchlist, referral link and trigger settings.</li>
+          <li><b>In your browser:</b> a sign-in token, your accepted-terms flag and display preferences are kept in local storage. There are no advertising or tracking cookies.</li>
+          <li><b>Third parties:</b> to show balances and market data, your browser sends your wallet address to the market-data provider and to a public Arbitrum network node. Wallet addresses and on-chain activity are public.</li>
+          <li><b>Removal:</b> press Disconnect to clear the sign-in token from this browser.</li></ul></section>
+      </div></div>`;
+    if (location.hash === '#privacy') { const el = $('#doc-privacy'); if (el) el.scrollIntoView(); }
+  }
+
   function viewDocs() {
     app.innerHTML = `<div class="view"><div class="head"><div><h1>Docs</h1><p>How LEVERINK works.</p></div></div>
       <div class="docsgrid">
@@ -1182,6 +1248,7 @@
     [/^\/watchlist$/, viewWatchlist, 'watchlist'],
     [/^\/rewards$/, viewRewards, 'rewards'],
     [/^\/docs$/, viewDocs, 'docs'],
+    [/^\/terms$/, viewTerms, ''],
     [/^\/trader\/(0x[0-9a-fA-F]{40})$/, viewTrader, 'leaderboard'],
   ];
 

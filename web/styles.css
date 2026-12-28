@@ -351,3 +351,5 @@ button.brow:hover { outline: 1px solid var(--violet); }
 .chartbox #chart { height: 600px; }
 @media (max-width: 1180px) { .chartbox #chart { height: 420px; } }
 @media (max-width: 720px) { .chartbox #chart { height: 340px; } }
+
+#o-deposit { text-align: center; }
