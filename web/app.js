@@ -15,6 +15,17 @@
   };
   const LINKS = { x: 'https://x.com', github: 'https://github.com' };
 
+  // Wallet balances are read on Arbitrum One, the network trading deposits use.
+  const ARBITRUM = {
+    chainId: '0xa4b1',
+    rpc: 'https://arb1.arbitrum.io/rpc',
+    usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', // native USDC (6 decimals)
+    params: {
+      chainId: '0xa4b1', chainName: 'Arbitrum One', rpcUrls: ['https://arb1.arbitrum.io/rpc'],
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://arbiscan.io'],
+    },
+  };
+
   // ------------------------------------------------------------- utilities
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -443,6 +454,7 @@
       const accounts = await provider.request({ method: 'eth_requestAccounts' });
       const address = accounts && accounts[0];
       if (!address) throw new Error('The wallet returned no account');
+      await switchToArbitrum(provider);
       const challenge = await api('POST', '/v1/auth/challenge', { address });
       const hex = '0x' + [...new TextEncoder().encode(challenge.message)].map((b) => b.toString(16).padStart(2, '0')).join('');
       const signature = await provider.request({ method: 'personal_sign', params: [hex, address] });
@@ -478,6 +490,39 @@
 
   const needWallet = (what) =>
     `<div class="empty"><b>Wallet required</b>Connect your wallet to ${esc(what)}.<div style="margin-top:14px"><button data-connect>Connect wallet</button></div></div>`;
+
+  // ------------------------------------------------- wallet balances (read-only)
+  async function arbCall(method, params) {
+    const res = await fetch(ARBITRUM.rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    const j = await res.json();
+    if (!res.ok || j.error || typeof j.result !== 'string') throw new Error('Wallet balance lookup failed');
+    return j.result;
+  }
+  // Formats a hex integer with `decimals` as a decimal string, without floats.
+  function unitsFromHex(hex, decimals, show) {
+    const v = BigInt(hex === '0x' ? '0x0' : hex);
+    const base = 10n ** BigInt(decimals);
+    const frac = (v % base).toString().padStart(decimals, '0').slice(0, show);
+    return (v / base).toString() + (show ? '.' + frac : '');
+  }
+  async function loadWallet(address) {
+    const padded = '0x70a08231' + '0'.repeat(24) + address.slice(2).toLowerCase(); // balanceOf(address)
+    const [usdc, eth] = await Promise.all([
+      arbCall('eth_call', [{ to: ARBITRUM.usdc, data: padded }, 'latest']),
+      arbCall('eth_getBalance', [address, 'latest']),
+    ]);
+    return { usdc: unitsFromHex(usdc, 6, 2), eth: unitsFromHex(eth, 18, 5) };
+  }
+  // Asks the wallet to move to Arbitrum One. Never blocks sign-in if refused.
+  async function switchToArbitrum(provider) {
+    try {
+      await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ARBITRUM.chainId }] });
+    } catch (err) {
+      if (err && err.code === 4902) {
+        try { await provider.request({ method: 'wallet_addEthereumChain', params: [ARBITRUM.params] }); } catch { /* declined */ }
+      }
+    }
+  }
 
   // ------------------------------------------------------------- watchlist
   // Signed in: stored on the account. Signed out: stored in this browser and
@@ -781,6 +826,7 @@
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
           <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
+          <div class="kv"><span>Wallet USDC <small class="dim">(Arbitrum)</small></span><b id="o-wallet">—</b></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
           <label id="o-pricewrap" hidden>Price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
           <label>Size (${n})<input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
@@ -811,7 +857,9 @@
       } else {
         submit.disabled = true;
         submit.textContent = (ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short') + ' — not enabled';
-        $('#o-note').textContent = 'Order sending is not switched on yet, so this button is disabled. No order is placed.';
+        $('#o-note').textContent = ticket.walletOnly
+          ? 'Your USDC is in your wallet. It has to be deposited into your trading account before it can be traded, and deposits and order sending are not switched on yet.'
+          : 'Order sending is not switched on yet, so this button is disabled. No order is placed.';
       }
     };
     submit.onclick = () => { if (!state.token) openConnect(); };
@@ -848,7 +896,14 @@
         paintLive();
       };
       $$('[data-at]').forEach((b) => { b.onclick = () => { tab = b.dataset.at; $$('[data-at]').forEach((x) => x.classList.toggle('on', x === b)); paintAcct(); }; });
-      loadAccount(state.address).then((a) => { acct = a; paintAcct(); }).catch(() => { if (alive()) $('#acctbody').innerHTML = empty('Account unavailable', 'Your account could not be loaded right now.'); });
+      loadWallet(state.address).then((w) => {
+        if (!alive()) return;
+        $('#o-wallet').textContent = '$' + num(w.usdc, 2);
+        ticket.wallet = Number(w.usdc);
+        ticket.walletOnly = ticket.wallet > 0 && !(ticket.trading > 0);
+        paintTicket();
+      }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
+      loadAccount(state.address).then((a) => { acct = a; ticket.trading = Number(a.perp.withdrawable) || 0; ticket.walletOnly = ticket.wallet > 0 && !(ticket.trading > 0); paintAcct(); paintTicket(); }).catch(() => { if (alive()) $('#acctbody').innerHTML = empty('Account unavailable', 'Your account could not be loaded right now.'); });
     }
 
     $('#mkt').onchange = (e) => go('/trade/' + e.target.value);
@@ -872,6 +927,8 @@
     await feed.ready;
     const { markets } = await api('GET', '/v1/markets');
     let acct;
+    let wallet = null;
+    loadWallet(state.address).then((w) => { wallet = w; if (alive() && acct) paint(); }).catch(() => { wallet = false; if (alive() && acct) paint(); });
     try {
       acct = await loadAccount(state.address);
     } catch {
@@ -880,12 +937,17 @@
     }
     const trigHtml = await triggersPanel(markets, markets[0] && markets[0].symbol);
     if (!alive()) return;
-    const paint = () => {
+    function paint() {
       const ms = acct.perp.marginSummary || {};
+      const walletHtml = wallet === null ? '<div class="loading">Loading wallet</div>'
+        : wallet === false ? empty('Wallet balance unavailable', 'The Arbitrum network could not be reached right now.')
+        : `<div class="stats">${stat('USDC', '$' + num(wallet.usdc, 2))}${stat('ETH (for network fees)', num(wallet.eth, 5))}</div>
+           <p class="note">This is what your wallet holds on Arbitrum One. To trade with it, USDC has to be deposited into your trading account. Deposits from LEVERINK are not switched on yet.${Number(wallet.usdc) === 0 ? ' If your wallet app shows USDC but this says $0.00, that USDC is on a different network.' : ''}</p>`;
       const balances = (acct.spot.balances || []).filter((b) => Number(b.total) !== 0);
       const hasAny = Number(ms.accountValue) > 0 || balances.length || acct.orders.length || acct.fills.length;
       app.innerHTML = `<div class="view">
         ${headHtml(`<a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a>`)}
+        ${panel('Wallet <span class="tag mute">Arbitrum One</span>', walletHtml)}
         ${panel('Trading account', `<div class="stats">${stat('Account value', usd(ms.accountValue))}${stat('Available to trade', usd(acct.perp.withdrawable))}${stat('Position value', usd(ms.totalNtlPos))}${stat('Margin used', usd(ms.totalMarginUsed))}</div>
           ${hasAny ? '' : '<p class="note">This wallet has no trading balance, positions or history yet.</p>'}`)}
         ${balances.length ? panel('Balances', table(['<Asset', 'Total', 'In orders'], balances.map((b) => `<tr><td class="l">${esc(b.coin)}</td><td>${num(b.total, 4)}</td><td>${num(b.hold, 4)}</td></tr>`).join(''))) : ''}
@@ -897,7 +959,7 @@
       paintLive();
       bindTriggers();
       $$('[data-connect]', app).forEach((b) => { b.onclick = openConnect; });
-    };
+    }
     paint();
     // Refresh quietly; skip while the user is typing in a form on this page.
     state.timer = setInterval(async () => {
@@ -1068,6 +1130,7 @@
     ['wallet', 'Connecting a wallet', `<ul><li>Any EVM wallet installed in your browser works (for example MetaMask, Rabby, OKX Wallet, Phantom or Rainbow).</li>
       <li>Signing in means signing a text message. It is free, sends no transaction and cannot move funds.</li>
       <li>LEVERINK never sees your private key or seed phrase and will never ask for them.</li>
+      <li>When you connect, your wallet is asked to switch to the Arbitrum One network. You can decline; signing in still works.</li>
       <li>You stay signed in on this browser for 7 days, or until you press <b>Disconnect</b>.</li></ul>`],
     ['markets', 'Markets and charts', `<ul><li>The Markets page lists the 100 perpetual markets with the highest 24-hour volume. Prices tick live; a green or red flash marks each move.</li>
       <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
@@ -1076,7 +1139,8 @@
     ['trading', 'Trading', `<p><b>Sending orders is not switched on yet.</b> The order ticket on each market page lets you set a side, order type, price and size and see the order value, but the submit button is disabled and nothing is placed.</p>
       <p>Nothing on this site simulates trading. Balances, positions, orders and fills are shown only when they are real.</p>`],
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
-      <li>It shows your trading account only, not every token held in your wallet.</li></ul>`],
+      <li>It also shows the USDC and ETH your wallet holds on Arbitrum One. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
+      <li>Tokens on other networks are not shown.</li></ul>`],
     ['leaderboard', 'Leaderboard', `<ul><li>Weekly boards start Monday 00:00 UTC, monthly boards on the 1st, and all-time covers every trade.</li>
       <li>Rank by realized PnL, volume, ROI, win rate or number of trades; filter by market or minimum trades.</li>
       <li>Rankings are built only from real LEVERINK trades, so the board stays empty until trading is switched on.</li>

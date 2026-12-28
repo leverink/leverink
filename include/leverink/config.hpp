@@ -48,7 +48,8 @@ struct Config {
   // Origins the web client may call directly for public market data
   // (added to the Content-Security-Policy connect-src directive).
   std::vector<std::string> market_data_origins = {"https://api.hyperliquid.xyz",
-                                                  "wss://api.hyperliquid.xyz"};
+                                                  "wss://api.hyperliquid.xyz",
+                                                  "https://arb1.arbitrum.io"};
 
   // When set (>= 32 chars), sign-in is stateless: challenges and session
   // tokens are signed with this secret instead of being stored in the
