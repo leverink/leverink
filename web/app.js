@@ -601,9 +601,11 @@
   }
 
   function openDeposit(walletUsdc, onDone) {
-    const max = (Math.floor(Number(walletUsdc) * 100) / 100).toFixed(2);
+    const max = (Math.floor((Number(walletUsdc) || 0) * 100) / 100).toFixed(2);
     const dlg = modal(`<h2>Deposit USDC</h2>
       <p>Move USDC from your wallet into your trading account. You confirm one transaction in your wallet.</p>
+      <p class="kv"><span>In your wallet (Arbitrum)</span><b>$${esc(max)}</b></p>
+      ${Number(max) < ARBITRUM.minDeposit ? `<p class="note bad">Your wallet holds less than the ${ARBITRUM.minDeposit} USDC minimum on Arbitrum. Send USDC to your wallet on Arbitrum One first.</p>` : ''}
       <label>Amount (USDC) <button type="button" class="ghost small" id="d-max">Max ${esc(max)}</button><input id="d-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
       <div class="note warn"><ul>
         <li>Minimum ${ARBITRUM.minDeposit} USDC. A smaller deposit is not credited and cannot be recovered.</li>
@@ -630,9 +632,10 @@
   // --------------------------------------------------------------- withdraw
   function openWithdraw(available, onDone) {
     const lib = window.LVTrade;
-    const max = (Math.floor(Number(available) * 100) / 100).toFixed(2);
+    const max = (Math.floor((Number(available) || 0) * 100) / 100).toFixed(2);
     const dlg = modal(`<h2>Withdraw USDC</h2>
       <p>Move USDC from your trading account back to your own wallet on Arbitrum One. You sign one free message; no network fee is needed.</p>
+      <p class="kv"><span>Available to withdraw</span><b>$${esc(max)}</b></p>
       <label>Amount (USDC) <button type="button" class="ghost small" id="w-max">Max ${esc(max)}</button><input id="w-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
       <p class="kv" style="margin-top:10px"><span>Goes to</span><b class="mono">${esc(short(state.address))} (your wallet)</b></p>
       <div class="note warn"><ul>
@@ -955,8 +958,9 @@
         <section class="panel order" id="order">
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
-          <div class="kv"><span>Available to trade <button type="button" class="ghost small" id="o-wd" hidden>Withdraw</button></span><b id="o-avail">—</b></div>
-          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small> <button type="button" class="ghost small" id="o-dep" hidden>Deposit</button></span><b id="o-wallet">—</b></div>
+          <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
+          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small></span><b id="o-wallet">—</b></div>
+          <div class="seg funds" id="o-funds" hidden><button type="button" class="ghost" id="o-dep">Deposit</button><button type="button" class="ghost" id="o-wd">Withdraw</button></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
           <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
           <label id="o-pricewrap" hidden>Limit price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
@@ -1001,11 +1005,10 @@
       const label = ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short';
       submit.disabled = ticket.busy || m === 'empty';
       submit.textContent = ticket.busy ? 'Working…' : m === 'connect' ? 'Connect wallet' : m === 'empty' ? 'No trading balance' : m === 'deposit' ? 'Deposit to start trading' : m === 'enable' ? 'Enable trading' : label;
-      $('#o-dep').hidden = !state.token || !canDeposit();
-      $('#o-wd').hidden = !state.token || !(ticket.trading > 1);
+      $('#o-funds').hidden = !state.token; // Deposit and Withdraw are always available once signed in
       $('#o-note').hidden = m === 'trade';
       $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
-        : m === 'empty' ? `Your trading account is empty and your wallet holds less than ${ARBITRUM.minDeposit} USDC on Arbitrum, the minimum deposit.`
+        : m === 'empty' ? `Your trading account is empty. Add at least ${ARBITRUM.minDeposit} USDC on Arbitrum to your wallet, then press Deposit.`
         : m === 'deposit' ? 'Move your wallet USDC into your trading account with one confirmation, then trade.'
         : m === 'enable' ? 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.' : '';
     };
@@ -1155,7 +1158,7 @@
         paintTicket();
       }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
     }
-    $('#o-dep').onclick = () => openDeposit(ticket.walletText, refreshWallet);
+    $('#o-dep').onclick = () => openDeposit(ticket.walletText || '0', refreshWallet);
     if (state.token) {
       refreshWallet();
       refreshAcct();
@@ -1209,7 +1212,7 @@
       app.innerHTML = `<div class="view">
         ${headHtml(`<a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a>`)}
         ${panel('Wallet <span class="tag mute">Arbitrum One</span>', walletHtml)}
-        ${panel('Trading account', `<div class="stats">${stat('Account value', usd(ms.accountValue))}${stat('Available to trade', usd(acct.perp.withdrawable))}${stat('Position value', usd(ms.totalNtlPos))}${stat('Margin used', usd(ms.totalMarginUsed))}</div>
+        ${panel('Trading account', `<div class="row" style="margin-bottom:12px"><button id="p-dep">Deposit</button><button class="ghost" id="p-wd">Withdraw</button><a class="btn ghost" href="/trade" data-link>Trade</a></div><div class="stats">${stat('Account value', usd(ms.accountValue))}${stat('Available to trade', usd(acct.perp.withdrawable))}${stat('Position value', usd(ms.totalNtlPos))}${stat('Margin used', usd(ms.totalMarginUsed))}</div>
           ${hasAny ? '' : '<p class="note">This wallet has no trading balance, positions or history yet.</p>'}`)}
         ${balances.length ? panel('Balances', table(['<Asset', 'Total', 'In orders'], balances.map((b) => `<tr><td class="l">${esc(b.coin)}</td><td>${num(b.total, 4)}</td><td>${num(b.hold, 4)}</td></tr>`).join(''))) : ''}
         ${panel('Open positions', positionsTable(acct))}
@@ -1217,6 +1220,9 @@
         ${panel('Trade history', fillsTable(acct))}
       </div>`;
       paintLive();
+      const reload = () => setTimeout(async () => { try { const next = await loadAccount(state.address); if (alive()) { acct = next; paint(); } } catch { /* keep last */ } }, 1500);
+      $('#p-dep').onclick = () => openDeposit(wallet ? wallet.usdc : '0', reload);
+      $('#p-wd').onclick = () => openWithdraw(acct.perp.withdrawable, reload);
     }
     ready = true;
     paint();

@@ -360,3 +360,7 @@ input[type="range"] { padding: 0; height: 26px; accent-color: var(--violet); bor
 .order label .small { float: right; padding: 3px 6px; box-shadow: none; }
 #c-yes.sell { background: #be123c; border-color: var(--neg); }
 #c-yes.buy { background: #15803d; border-color: var(--pos); }
+
+.seg.funds { gap: 8px; }
+.seg.funds button { background: transparent; color: var(--violet-hi); border-color: var(--line); padding: 9px 8px; }
+.seg.funds button:hover { background: var(--violet-lo); border-color: var(--violet); color: #fff; }
