@@ -11,7 +11,7 @@
   const FEED = {
     http: 'https://api.hyperliquid.xyz/info',
     ws: 'wss://api.hyperliquid.xyz/ws',
-    label: 'Hyperliquid public market data',
+    label: 'live market data',
   };
   const LINKS = { x: 'https://x.com', github: 'https://github.com' };
 
@@ -111,7 +111,7 @@
     status: 'connecting', // connecting | live | reconnecting | down
     ws: null,
     retry: 0,
-    subs: new Map(),      // candle subscriptions
+    subs: new Map(),      // live subscriptions (candles, order book, trades)
     ready: null,
   };
 
@@ -153,9 +153,8 @@
     feed.status = status;
     const el = $('#feedstatus');
     if (!el) return;
-    const text = { live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', down: 'Market data unavailable' }[status];
     el.className = 'feed ' + status;
-    el.textContent = `${text} · ${FEED.label}`;
+    el.textContent = { live: 'Live market data', connecting: 'Connecting to market data…', reconnecting: 'Reconnecting…', down: 'Market data unavailable' }[status];
   }
 
   const wsSend = (msg) => { if (feed.ws && feed.ws.readyState === 1) feed.ws.send(JSON.stringify(msg)); };
@@ -175,9 +174,14 @@
       try { m = JSON.parse(e.data); } catch { return; }
       if (m.channel === 'allMids' && m.data && m.data.mids) {
         applyMids(m.data.mids);
-      } else if (m.channel === 'candle' && m.data) {
-        const s = feed.subs.get(m.data.s + '|' + m.data.i);
-        if (s) s.cb(m.data);
+      } else if (m.data) {
+        const d = m.data;
+        let key = null;
+        if (m.channel === 'candle') key = 'candle|' + d.s + '|' + d.i;
+        else if (m.channel === 'l2Book') key = 'l2Book|' + d.coin;
+        else if (m.channel === 'trades' && d.length) key = 'trades|' + d[0].coin;
+        const s = key && feed.subs.get(key);
+        if (s) s.cb(d);
       }
     };
     ws.onerror = () => { try { ws.close(); } catch { /* already closed */ } };
@@ -195,19 +199,19 @@
     }
   }
 
-  function subscribeCandle(coin, interval, cb) {
-    const key = coin + '|' + interval;
-    const sub = { type: 'candle', coin, interval };
+  function subscribe(sub, key, cb) {
     feed.subs.set(key, { sub, cb });
     wsSend({ method: 'subscribe', subscription: sub });
     return key;
   }
-  function unsubscribeCandle(key) {
+  function unsubscribe(key) {
     const s = feed.subs.get(key);
     if (!s) return;
     feed.subs.delete(key);
     wsSend({ method: 'unsubscribe', subscription: s.sub });
   }
+  const subscribeCandle = (coin, interval, cb) => subscribe({ type: 'candle', coin, interval }, 'candle|' + coin + '|' + interval, cb);
+  const unsubscribeCandle = unsubscribe;
 
   // Repaints every live cell on the page. Cells opt in with data attributes.
   function paintLive() {
@@ -587,97 +591,6 @@
     bindStars(app, favs.set, () => render());
   }
 
-  // ---- risk calculators (shared by Trade and Portfolio)
-  const CALCS = {
-    liquidation: {
-      label: 'Liquidation', path: 'liquidation',
-      fields: [['direction', 'Direction', 'dir'], ['entry_price', 'Entry price'], ['size', 'Position size'], ['leverage', 'Leverage'], ['margin', 'or margin']],
-      hint: 'Enter leverage or margin, not both.',
-      out: [['estimated_liquidation_price', 'Est. liquidation price'], ['distance_from_entry_pct', 'Distance from entry', '%'], ['margin', 'Margin'], ['leverage', 'Leverage', 'x'], ['notional', 'Notional']],
-    },
-    size: {
-      label: 'Position size', path: 'position-size',
-      fields: [['equity', 'Account equity'], ['risk_pct', 'Risk %'], ['entry_price', 'Entry price'], ['stop_price', 'Stop-loss price']],
-      out: [['suggested_size', 'Suggested size'], ['direction', 'Direction'], ['risk_amount', 'Amount at risk'], ['stop_distance_pct', 'Stop distance', '%'], ['notional', 'Notional'], ['required_leverage', 'Leverage needed', 'x'], ['exceeds_max_leverage', 'Exceeds max leverage']],
-    },
-    margin: {
-      label: 'Margin', path: 'margin',
-      fields: [['entry_price', 'Entry price'], ['size', 'Position size'], ['leverage', 'Leverage'], ['equity', 'Account equity']],
-      out: [['initial_margin', 'Initial margin'], ['maintenance_margin', 'Maintenance margin'], ['available_margin', 'Available margin'], ['margin_utilization_pct', 'Margin utilization', '%'], ['sufficient_equity', 'Equity sufficient']],
-    },
-    pnl: {
-      label: 'PnL', path: 'pnl',
-      fields: [['direction', 'Direction', 'dir'], ['entry_price', 'Entry price'], ['exit_price', 'Exit price'], ['size', 'Position size'], ['leverage', 'Leverage'], ['entry_is_maker', 'Entry is a maker order', 'bool'], ['exit_is_maker', 'Exit is a maker order', 'bool']],
-      out: [['estimated_net_pnl', 'Est. net PnL', 'pnl'], ['gross_pnl', 'Gross PnL', 'pnl'], ['total_fees', 'Trading fees'], ['margin', 'Margin'], ['return_on_margin_pct', 'Return on margin', '%']],
-    },
-  };
-
-  function calculators(markets, symbol) {
-    if (!markets.length) return '';
-    const covered = markets.some((m) => m.symbol === symbol);
-    const options = markets.map((m) => `<option${m.symbol === symbol ? ' selected' : ''}>${esc(m.symbol)}</option>`).join('');
-    return `<section class="panel" id="calc"><h2>Risk calculators <span class="tag warn">Estimates</span></h2>
-      <div class="tabs">${Object.entries(CALCS).map(([k, c], i) => `<button class="ghost small${i === 0 ? ' on' : ''}" data-calc="${k}">${c.label}</button>`).join('')}</div>
-      <form id="calcform" autocomplete="off"><div class="form"><label>Market<select name="market">${options}</select></label><span id="calcfields" style="display:contents"></span>
-      <button type="submit">Calculate</button></div><p class="dim" id="calchint" style="margin-top:10px"></p></form>
-      ${covered ? '' : `<p class="note">The calculators currently cover ${markets.map((m) => esc(m.base)).join(', ')}.</p>`}
-      <div id="calcout"></div></section>`;
-  }
-
-  function bindCalculators() {
-    const root = $('#calc');
-    if (!root) return;
-    let active = 'liquidation';
-    const paintFields = () => {
-      const c = CALCS[active];
-      $('#calcfields').innerHTML = c.fields.map(([name, label, kind]) => {
-        if (kind === 'dir') return `<label>${label}<select name="${name}"><option value="long">Long</option><option value="short">Short</option></select></label>`;
-        if (kind === 'bool') return `<label class="check"><input type="checkbox" name="${name}">${label}</label>`;
-        return `<label>${label}<input name="${name}" inputmode="decimal" placeholder="0.00"></label>`;
-      }).join('');
-      $('#calchint').textContent = c.hint || '';
-      $('#calcout').innerHTML = '';
-      $$('[data-calc]', root).forEach((b) => b.classList.toggle('on', b.dataset.calc === active));
-    };
-    $$('[data-calc]', root).forEach((b) => { b.onclick = () => { active = b.dataset.calc; paintFields(); }; });
-    paintFields();
-
-    $('#calcform').onsubmit = async (e) => {
-      e.preventDefault();
-      const c = CALCS[active];
-      const form = new FormData(e.target);
-      const body = { market: form.get('market') };
-      for (const [name, , kind] of c.fields) {
-        if (kind === 'bool') { body[name] = form.get(name) === 'on'; continue; }
-        const v = String(form.get(name) || '').trim().replace(/,/g, '');
-        if (v !== '') body[name] = v;
-      }
-      const out = $('#calcout');
-      try {
-        const r = await api('POST', '/v1/risk/calc/' + c.path, body);
-        const placeholder = String(r.spec_used.source || '').startsWith('EXAMPLE');
-        const cells = c.out.map(([key, label, kind]) => {
-          const v = r.result[key];
-          let html;
-          if (v === null || v === undefined) html = '<span class="dim">none</span>';
-          else if (typeof v === 'boolean') html = v ? 'Yes' : 'No';
-          else if (kind === 'pnl') html = signed(v, 4);
-          else if (kind === '%') html = pct(v, 2);
-          else if (kind === 'x') html = num(v, 2) + 'x';
-          else if (/^-?\d/.test(String(v))) html = num(v, 4);
-          else html = esc(v);
-          return stat(label, html);
-        }).join('');
-        out.innerHTML = `<div class="stats" style="margin-top:14px">${cells}</div>
-          ${placeholder ? '<p class="note bad">These numbers use PLACEHOLDER contract specs, not a real exchange\'s. Do not rely on them for trading decisions.</p>' : ''}
-          <div class="note warn">Estimate only (model: ${esc(r.model)}).<ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></div>
-          <p class="note">Specs used — max leverage ${esc(r.spec_used.max_leverage)}x · maintenance margin ${esc(r.spec_used.maintenance_margin_rate)} · taker fee ${esc(r.spec_used.taker_fee_rate)} · maker fee ${esc(r.spec_used.maker_fee_rate)}<br>Source: ${esc(r.spec_used.source)}</p>`;
-      } catch (err) {
-        out.innerHTML = `<p class="note bad">${esc(err.message)}</p>`;
-      }
-    };
-  }
-
   // ---- stop-loss / take-profit
   async function triggersPanel(markets, symbol) {
     if (!markets.length) return '';
@@ -742,39 +655,202 @@
     });
   }
 
+  // ---- order book and recent trades (public market data, read-only)
+  let bookCtl = null;
+  function destroyBook() { if (bookCtl) { bookCtl.dispose(); bookCtl = null; } }
+  const fmtSz = (n) => (Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: n >= 1000 ? 0 : n >= 1 ? 2 : 5 }) : '—');
+
+  function bookHtml(book) {
+    if (!book || !book.levels) return '<div class="loading">Loading order book</div>';
+    const N = 11;
+    const side = (levels) => {
+      let total = 0;
+      return (levels || []).slice(0, N).map((l) => { total += Number(l.sz); return { px: l.px, sz: Number(l.sz), total }; });
+    };
+    const bids = side(book.levels[0]);
+    const asks = side(book.levels[1]);
+    const max = Math.max(bids.length ? bids[bids.length - 1].total : 0, asks.length ? asks[asks.length - 1].total : 0) || 1;
+    const row = (l, cls) => `<button class="brow ${cls}" data-setpx="${esc(l.px)}" style="--d:${((l.total / max) * 100).toFixed(1)}%"><span class="${cls === 'ask' ? 'neg' : 'pos'}">${esc(l.px)}</span><span>${fmtSz(l.sz)}</span><span>${fmtSz(l.total)}</span></button>`;
+    let spread = '';
+    if (bids.length && asks.length) {
+      const b = Number(bids[0].px), a = Number(asks[0].px);
+      spread = `<div class="bspread"><span>Spread</span><span>${fmtPx(a - b) === '—' ? '0' : (a - b).toPrecision(3)}</span><span>${(((a - b) / ((a + b) / 2)) * 100).toFixed(3)}%</span></div>`;
+    }
+    return `<div class="bhead"><span>Price</span><span>Size</span><span>Total</span></div>
+      ${asks.slice().reverse().map((l) => row(l, 'ask')).join('')}${spread}${bids.map((l) => row(l, 'bid')).join('')}`;
+  }
+
+  function tradesHtml(trades) {
+    if (!trades.length) return '<div class="loading">Waiting for trades</div>';
+    return `<div class="bhead"><span>Price</span><span>Size</span><span>Time</span></div>` + trades.map((t) =>
+      `<div class="brow"><span class="${t.side === 'B' ? 'pos' : 'neg'}">${esc(t.px)}</span><span>${fmtSz(Number(t.sz))}</span><span class="dim">${new Date(t.time).toLocaleTimeString()}</span></div>`).join('');
+  }
+
+  function mountBook(coin, onPrice) {
+    destroyBook();
+    const el = $('#book');
+    let book = null, trades = [], dirty = true, tab = 'book';
+    const addTrades = (list) => {
+      const seen = new Set(trades.map((t) => t.tid));
+      trades = (list || []).filter((t) => !seen.has(t.tid)).concat(trades).sort((a, b) => b.time - a.time).slice(0, 40);
+      dirty = true;
+    };
+    const k1 = subscribe({ type: 'l2Book', coin: coin.name }, 'l2Book|' + coin.name, (d) => { book = d; dirty = true; });
+    const k2 = subscribe({ type: 'trades', coin: coin.name }, 'trades|' + coin.name, addTrades);
+    feedPost({ type: 'l2Book', coin: coin.name }).then((d) => { if (!book) { book = d; dirty = true; } }).catch(() => {});
+    feedPost({ type: 'recentTrades', coin: coin.name }).then(addTrades).catch(() => {});
+    const draw = () => {
+      if (!dirty || !el.isConnected) return;
+      dirty = false;
+      el.innerHTML = tab === 'book' ? bookHtml(book) : tradesHtml(trades);
+    };
+    const timer = setInterval(draw, 250);
+    el.onclick = (e) => { const b = e.target.closest('[data-setpx]'); if (b) onPrice(b.dataset.setpx); };
+    $$('[data-bt]').forEach((b) => {
+      b.onclick = () => { tab = b.dataset.bt; dirty = true; $$('[data-bt]').forEach((x) => x.classList.toggle('on', x === b)); draw(); };
+    });
+    draw();
+    bookCtl = { dispose() { clearInterval(timer); unsubscribe(k1); unsubscribe(k2); } };
+  }
+
+  // ---- the connected wallet's trading account (public, read-only lookups)
+  async function loadAccount(address) {
+    const [perp, spot, orders, fills] = await Promise.all([
+      feedPost({ type: 'clearinghouseState', user: address }),
+      feedPost({ type: 'spotClearinghouseState', user: address }).catch(() => null),
+      feedPost({ type: 'openOrders', user: address }).catch(() => []),
+      feedPost({ type: 'userFills', user: address }).catch(() => []),
+    ]);
+    return { perp: perp || {}, spot: spot || {}, orders: Array.isArray(orders) ? orders : [], fills: Array.isArray(fills) ? fills : [] };
+  }
+  const usd = (v, dp = 2) => (v === undefined || v === null || v === '' ? '—' : '$' + num(v, dp));
+
+  function positionsTable(acct) {
+    const rows = (acct.perp.assetPositions || []).map((ap) => ap.position).filter((p) => p && Number(p.szi) !== 0).map((p) => {
+      const long = Number(p.szi) > 0;
+      const c = feed.map.get(p.coin);
+      return `<tr><td class="l"><a href="/trade/${esc(symbolOf(p.coin))}" data-link>${esc(p.coin)}<span class="dim">-PERP</span></a></td>
+        <td class="${long ? 'pos' : 'neg'}">${long ? 'Long' : 'Short'}${p.leverage && p.leverage.value ? ' ' + esc(p.leverage.value) + 'x' : ''}</td>
+        <td>${num(String(p.szi).replace('-', ''), 4)}</td><td>${usd(p.positionValue)}</td><td>${num(p.entryPx, priceDp(p.entryPx))}</td>
+        <td>${c ? `<span data-px="${esc(p.coin)}">${fmtPx(c.price)}</span>` : '—'}</td>
+        <td>${signed(p.unrealizedPnl, 2)}${p.returnOnEquity !== undefined ? ' <span class="dim">(' + (Number(p.returnOnEquity) * 100).toFixed(1) + '%)</span>' : ''}</td>
+        <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '—'}</td><td>${usd(p.marginUsed)}</td></tr>`;
+    }).join('');
+    return rows ? table(['<Market', 'Side', 'Size', 'Value', 'Entry', 'Price', 'Unrealized PnL', 'Liq. price', 'Margin'], rows) : empty('No open positions', 'You have no open positions.');
+  }
+
+  function ordersTable(acct) {
+    const rows = acct.orders.map((o) => `<tr><td class="l">${esc(when(o.timestamp))}</td><td>${esc(o.coin)}<span class="dim">-PERP</span></td>
+      <td class="${o.side === 'B' ? 'pos' : 'neg'}">${o.side === 'B' ? 'Buy' : 'Sell'}</td><td>${esc(o.limitPx)}</td><td>${esc(o.sz)}</td></tr>`).join('');
+    return rows ? table(['<Placed', 'Market', 'Side', 'Price', 'Size'], rows) : empty('No open orders', 'You have no resting orders.');
+  }
+
+  function fillsTable(acct) {
+    const rows = acct.fills.slice(0, 50).map((f) => `<tr><td class="l">${esc(when(f.time))}</td><td>${esc(f.coin)}</td>
+      <td class="${f.side === 'B' ? 'pos' : 'neg'}">${esc(f.dir || (f.side === 'B' ? 'Buy' : 'Sell'))}</td><td>${esc(f.px)}</td><td>${esc(f.sz)}</td>
+      <td>${num(f.fee, 4)}</td><td>${f.closedPnl !== undefined && !isZero(f.closedPnl) ? signed(f.closedPnl, 2) : '<span class="dim">—</span>'}</td></tr>`).join('');
+    return rows ? table(['<Time', 'Market', 'Side', 'Price', 'Size', 'Fee', 'Closed PnL'], rows) : empty('No trades yet', 'Your fills appear here.');
+  }
+
   async function viewTrade(alive, symbolArg) {
-    const [{ markets }] = await Promise.all([api('GET', '/v1/markets'), feed.ready]);
+    await feed.ready;
     if (!alive()) return;
-    if (!feed.coins.length) { app.innerHTML = `<div class="view"><div class="head"><div><h1>Trade</h1></div></div>${feedDown()}${calculators(markets, markets[0] && markets[0].symbol)}</div>`; bindCalculators(); return; }
+    if (!feed.coins.length) { app.innerHTML = `<div class="view"><div class="head"><div><h1>Trade</h1></div></div>${feedDown()}</div>`; return; }
     const coin = symbolArg ? feed.map.get(coinOf(symbolArg)) : feed.coins[0];
     if (!coin) { app.innerHTML = `<div class="view">${panel('Trade', empty('Unknown market', symbolArg + ' is not listed.') + '<div class="row" style="justify-content:center"><a class="btn" href="/markets" data-link>See all markets</a></div>')}</div>`; return; }
     recordView(coin.symbol);
-    const trig = await triggersPanel(markets, coin.symbol);
-    if (!alive()) return;
     const n = esc(coin.name);
     let tf = store.get('lv_tf', '15m');
     if (!TIMEFRAMES.some((t) => t[0] === tf)) tf = '15m';
     app.innerHTML = `<div class="view">
-      <div class="head"><div><h1>${n}<span class="dim">-PERP</span></h1>
-          <p class="bigpx"><span class="px" data-px="${n}">${fmtPx(coin.price)}</span> <span data-chg="${n}"></span></p></div>
-        <label class="search">Market<select id="mkt">${feed.coins.concat(coin.rank > 100 ? [coin] : []).map((c) => `<option value="${esc(c.symbol)}"${c.name === coin.name ? ' selected' : ''}>${esc(c.name)}-PERP</option>`).join('')}</select></label></div>
-      <div class="panel"><div class="stats">
-        ${stat('Mark price', `<span data-stat="mark:${n}"></span>`)}
-        ${stat('24h volume', `<span data-stat="vol:${n}"></span>`)}
-        ${stat('Open interest', `<span data-stat="oi:${n}"></span>`)}
-        ${stat('Funding / 1h', `<span data-stat="fund:${n}"></span>`)}
-        ${stat('Max leverage', esc(coin.maxLeverage) + 'x')}
-      </div></div>
-      <section class="panel"><div class="tabs" id="tfs">${TIMEFRAMES.map(([k]) => `<button class="ghost small${k === tf ? ' on' : ''}" data-tf="${k}">${k}</button>`).join('')}</div>
-        <div id="chart"><div class="loading">Loading chart</div></div>
-        <p class="dim chartnote">Times are in your local time zone. Chart by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts</a>.</p></section>
-      ${panel('Place an order', `<div class="empty"><b>Trading is not switched on yet</b>Prices and charts on this page are live, but LEVERINK is not yet connected to an exchange that can accept orders, so nothing can be bought or sold here.</div>`)}
-      ${calculators(markets, coin.symbol)}
-      ${trig}
+      <div class="tradehead panel">
+        <label class="mktpick"><select id="mkt" aria-label="Market">${feed.coins.concat(coin.rank > 100 ? [coin] : []).map((c) => `<option value="${esc(c.symbol)}"${c.name === coin.name ? ' selected' : ''}>${esc(c.name)}-PERP</option>`).join('')}</select></label>
+        <div class="bigpx"><span class="px" data-px="${n}">${fmtPx(coin.price)}</span> <span data-chg="${n}"></span></div>
+        <div class="tstat"><small>Mark</small><span data-stat="mark:${n}"></span></div>
+        <div class="tstat"><small>24h volume</small><span data-stat="vol:${n}"></span></div>
+        <div class="tstat"><small>Open interest</small><span data-stat="oi:${n}"></span></div>
+        <div class="tstat"><small>Funding / 1h</small><span data-stat="fund:${n}"></span></div>
+      </div>
+      <div class="tradegrid">
+        <section class="panel chartbox"><div class="tabs" id="tfs">${TIMEFRAMES.map(([k]) => `<button class="ghost small${k === tf ? ' on' : ''}" data-tf="${k}">${k}</button>`).join('')}</div>
+          <div id="chart"><div class="loading">Loading chart</div></div>
+          <p class="dim chartnote">Local time. Chart by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts</a>.</p></section>
+        <section class="panel bookbox"><div class="tabs"><button class="ghost small on" data-bt="book">Order book</button><button class="ghost small" data-bt="trades">Trades</button></div>
+          <div id="book"></div></section>
+        <section class="panel order" id="order">
+          <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
+          <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
+          <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
+          <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
+          <label id="o-pricewrap" hidden>Price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
+          <label>Size (${n})<input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
+          <div class="kv"><span>Order value</span><b id="o-value">—</b></div>
+          <div class="kv"><span>Max leverage</span><b>${esc(coin.maxLeverage)}x</b></div>
+          <button id="o-submit"></button>
+          <p class="note" id="o-note"></p>
+        </section>
+      </div>
+      <section class="panel" id="acct"><div class="tabs"><button class="ghost small on" data-at="pos">Positions</button><button class="ghost small" data-at="ord">Open orders</button><button class="ghost small" data-at="fill">Trade history</button></div>
+        <div id="acctbody">${state.token ? '<div class="loading">Loading account</div>' : needWallet('see your positions and orders')}</div></section>
     </div>`;
     paintLive();
-    bindCalculators();
-    bindTriggers();
+
+    // ---- order ticket (inputs and preview only; nothing is sent)
+    const ticket = { side: 'buy', type: 'market' };
+    const submit = $('#o-submit');
+    const paintTicket = () => {
+      const size = Number($('#o-size').value.replace(/,/g, ''));
+      const px = ticket.type === 'limit' ? Number($('#o-price').value.replace(/,/g, '')) : coin.price;
+      $('#o-value').textContent = size > 0 && px > 0 ? fmtUsd(size * px) : '—';
+      $('#o-pricewrap').hidden = ticket.type !== 'limit';
+      submit.className = ticket.side;
+      if (!state.token) {
+        submit.disabled = false;
+        submit.textContent = 'Connect wallet';
+        $('#o-note').textContent = 'Connect a wallet to see your balance and positions.';
+      } else {
+        submit.disabled = true;
+        submit.textContent = (ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short') + ' — not enabled';
+        $('#o-note').textContent = 'Order sending is not switched on yet, so this button is disabled. No order is placed.';
+      }
+    };
+    submit.onclick = () => { if (!state.token) openConnect(); };
+    $$('[data-side]').forEach((b) => { b.onclick = () => { ticket.side = b.dataset.side; $$('[data-side]').forEach((x) => x.classList.toggle('on', x === b)); paintTicket(); }; });
+    $$('[data-ot]').forEach((b) => {
+      b.onclick = () => {
+        ticket.type = b.dataset.ot;
+        $$('[data-ot]').forEach((x) => x.classList.toggle('on', x === b));
+        if (ticket.type === 'limit' && !$('#o-price').value) $('#o-price').value = String(coin.price);
+        paintTicket();
+      };
+    });
+    $('#o-size').oninput = paintTicket;
+    $('#o-price').oninput = paintTicket;
+    paintTicket();
+    state.timer = setInterval(() => { if (ticket.type === 'market') paintTicket(); }, 1000);
+
+    mountBook(coin, (px) => {
+      $('[data-ot="limit"]').click();
+      $('#o-price').value = px;
+      paintTicket();
+    });
+
+    // ---- account strip
+    if (state.token) {
+      let tab = 'pos';
+      let acct = null;
+      const paintAcct = () => {
+        if (!acct || !alive()) return;
+        $('#acctbody').innerHTML = tab === 'pos' ? positionsTable(acct) : tab === 'ord' ? ordersTable(acct) : fillsTable(acct);
+        $('#o-avail').textContent = usd(acct.perp.withdrawable);
+        const pos = (acct.perp.assetPositions || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
+        $('#o-pos').textContent = pos ? `${pos.szi} ${coin.name}` : `0 ${coin.name}`;
+        paintLive();
+      };
+      $$('[data-at]').forEach((b) => { b.onclick = () => { tab = b.dataset.at; $$('[data-at]').forEach((x) => x.classList.toggle('on', x === b)); paintAcct(); }; });
+      loadAccount(state.address).then((a) => { acct = a; paintAcct(); }).catch(() => { if (alive()) $('#acctbody').innerHTML = empty('Account unavailable', 'Your account could not be loaded right now.'); });
+    }
+
     $('#mkt').onchange = (e) => go('/trade/' + e.target.value);
     $$('[data-tf]').forEach((b) => {
       b.onclick = () => {
@@ -788,36 +864,46 @@
   }
 
   async function viewPortfolio(alive) {
-    const { markets } = await api('GET', '/v1/markets');
-    const first = markets[0] && markets[0].symbol;
+    const headHtml = (extra = '') => `<div class="head"><div><h1>Portfolio</h1><p>Your trading account, positions, orders and history.</p></div>${extra}</div>`;
     if (!state.token) {
-      if (!alive()) return;
-      app.innerHTML = `<div class="view"><div class="head"><div><h1>Portfolio</h1><p>Positions, risk alerts and protection settings.</p></div></div>
-        ${panel('Your account', needWallet('see your positions and risk alerts'))}${calculators(markets, first)}</div>`;
-      bindCalculators();
+      app.innerHTML = `<div class="view">${headHtml()}${panel('Your account', needWallet('see your balance, positions and orders'))}</div>`;
       return;
     }
-    const [risk, trig] = await Promise.all([api('GET', '/v1/risk/alerts'), triggersPanel(markets, first)]);
+    await feed.ready;
+    const { markets } = await api('GET', '/v1/markets');
+    let acct;
+    try {
+      acct = await loadAccount(state.address);
+    } catch {
+      if (alive()) app.innerHTML = `<div class="view">${headHtml()}${panel('Your account', empty('Account unavailable', 'Your trading account could not be loaded right now. Reload to try again.'))}</div>`;
+      return;
+    }
+    const trigHtml = await triggersPanel(markets, markets[0] && markets[0].symbol);
     if (!alive()) return;
-    const a = risk.account;
-    const alerts = risk.alerts.map((x) => `<p class="note ${x.severity === 'critical' ? 'bad' : 'warn'}"><b>${esc(x.type.replace(/_/g, ' ').toUpperCase())}</b> — ${esc(x.message)}${x.is_estimate ? ' <span class="tag warn">Estimate</span>' : ''}</p>`).join('');
-    const positions = risk.positions.map((p) => `<tr><td class="l"><a href="/trade/${esc(p.market)}" data-link>${esc(p.market)}</a></td><td>${esc(p.direction)}</td>
-      <td>${num(p.size, 4)}</td><td>${num(p.entry_price, priceDp(p.entry_price))}</td><td>${num(p.mark_price, priceDp(p.mark_price))}</td><td>${num(p.margin, 2)}</td>
-      <td>${signed(p.unrealized_pnl_estimate, 2)}</td>
-      <td>${p.liquidation_price ? num(p.liquidation_price, priceDp(p.liquidation_price)) + (p.liquidation_price_source === 'estimate' ? '<span class="tag warn">Est.</span>' : '') : '—'}</td></tr>`).join('');
-    app.innerHTML = `<div class="view">
-      <div class="head"><div><h1>Portfolio</h1><p>Positions, risk alerts and protection settings.</p></div>
-        <a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a></div>
-      ${panel('Account', a ? `<div class="stats">${stat('Equity', num(a.equity, 2))}${stat('Margin used', num(a.margin_used, 2))}${stat('Margin utilization', pct(a.margin_utilization_pct, 2))}${stat('Effective leverage', a.effective_leverage ? num(a.effective_leverage, 2) + 'x' : '—')}</div><p class="dim" style="margin-top:10px">Snapshot from ${esc(when(a.updated_at))}</p>` : empty('No account yet', 'Balances and positions appear here once trading is switched on.'))}
-      ${panel('Risk alerts', (alerts || empty('No alerts', 'Nothing is currently over a threshold.')) +
-        (risk.unevaluated.length ? `<p class="note">Not evaluated (no live price): ${risk.unevaluated.map((u) => esc(u.market)).join(', ')}</p>` : '') +
-        `<p class="note">${esc(risk.disclaimer)}</p>`)}
-      ${panel('Open positions', positions ? table(['<Market', 'Side', 'Size', 'Entry', 'Mark', 'Margin', 'Unrealized PnL (est.)', 'Liq. price'], positions) : empty('No open positions', 'You have no open positions.'))}
-      ${trig}
-      ${calculators(markets, first)}
-    </div>`;
-    bindCalculators();
-    bindTriggers();
+    const paint = () => {
+      const ms = acct.perp.marginSummary || {};
+      const balances = (acct.spot.balances || []).filter((b) => Number(b.total) !== 0);
+      const hasAny = Number(ms.accountValue) > 0 || balances.length || acct.orders.length || acct.fills.length;
+      app.innerHTML = `<div class="view">
+        ${headHtml(`<a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a>`)}
+        ${panel('Trading account', `<div class="stats">${stat('Account value', usd(ms.accountValue))}${stat('Available to trade', usd(acct.perp.withdrawable))}${stat('Position value', usd(ms.totalNtlPos))}${stat('Margin used', usd(ms.totalMarginUsed))}</div>
+          ${hasAny ? '' : '<p class="note">This wallet has no trading balance, positions or history yet.</p>'}`)}
+        ${balances.length ? panel('Balances', table(['<Asset', 'Total', 'In orders'], balances.map((b) => `<tr><td class="l">${esc(b.coin)}</td><td>${num(b.total, 4)}</td><td>${num(b.hold, 4)}</td></tr>`).join(''))) : ''}
+        ${panel('Open positions', positionsTable(acct))}
+        ${panel('Open orders', ordersTable(acct))}
+        ${panel('Trade history', fillsTable(acct))}
+        ${trigHtml}
+      </div>`;
+      paintLive();
+      bindTriggers();
+      $$('[data-connect]', app).forEach((b) => { b.onclick = openConnect; });
+    };
+    paint();
+    // Refresh quietly; skip while the user is typing in a form on this page.
+    state.timer = setInterval(async () => {
+      if (app.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
+      try { const next = await loadAccount(state.address); if (alive()) { acct = next; paint(); } } catch { /* keep last */ }
+    }, 15000);
   }
 
   async function viewLeaderboard(alive) {
@@ -975,7 +1061,7 @@
   }
 
   const DOCS = [
-    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets and charts, a watchlist, trader leaderboards and profiles, a referral program and risk tools.</p>
+    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets, charts and order books, a watchlist, trader leaderboards and profiles, and a referral program.</p>
       <ol><li>Open <a href="/markets" data-link>Markets</a> to see live prices for the top 100 perpetual markets.</li>
       <li>Press <b>Connect wallet</b> and sign the free message to create your account.</li>
       <li>Star markets to build your <a href="/watchlist" data-link>Watchlist</a>, and open any market to see its chart.</li></ol>`],
@@ -984,10 +1070,13 @@
       <li>LEVERINK never sees your private key or seed phrase and will never ask for them.</li>
       <li>You stay signed in on this browser for 7 days, or until you press <b>Disconnect</b>.</li></ul>`],
     ['markets', 'Markets and charts', `<ul><li>The Markets page lists the 100 perpetual markets with the highest 24-hour volume. Prices tick live; a green or red flash marks each move.</li>
-      <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, plus mark price, volume, open interest, funding and maximum leverage.</li>
-      <li>Market data comes from ${esc(FEED.label)}. The status line at the bottom of every page shows whether the feed is live.</li></ul>`],
-    ['trading', 'Trading', `<p><b>Placing orders is not switched on yet.</b> A trading site needs an exchange behind it — the system that matches buyers with sellers, holds collateral and settles profit and loss. LEVERINK is not connected to one yet, so the Trade page shows live prices and charts but has no buy or sell buttons.</p>
-      <p>Nothing on this site simulates trading, and no balances, fills or positions are shown unless they are real.</p>`],
+      <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
+      <li>Click a price in the order book to copy it into the order ticket.</li>
+      <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
+    ['trading', 'Trading', `<p><b>Sending orders is not switched on yet.</b> The order ticket on each market page lets you set a side, order type, price and size and see the order value, but the submit button is disabled and nothing is placed.</p>
+      <p>Nothing on this site simulates trading. Balances, positions, orders and fills are shown only when they are real.</p>`],
+    ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
+      <li>It shows your trading account only, not every token held in your wallet.</li></ul>`],
     ['leaderboard', 'Leaderboard', `<ul><li>Weekly boards start Monday 00:00 UTC, monthly boards on the 1st, and all-time covers every trade.</li>
       <li>Rank by realized PnL, volume, ROI, win rate or number of trades; filter by market or minimum trades.</li>
       <li>Rankings are built only from real LEVERINK trades, so the board stays empty until trading is switched on.</li>
@@ -1001,11 +1090,10 @@
     ['referrals', 'Referrals', `<ul><li>Each account has one referral code and link, found under <a href="/rewards" data-link>Rewards</a>.</li>
       <li>A referrer can be set once and cannot be changed. Only trades made afterwards count.</li>
       <li><b>Fee rebates are not active.</b> No reward rate has been set and nothing is payable until a fee-sharing mechanism is live.</li></ul>`],
-    ['risk', 'Risk tools', `<ul><li><b>Calculators</b> — liquidation price, position size, margin and PnL. Results are estimates and list their assumptions and the contract specs used.</li>
-      <li><b>Risk alerts</b> — near liquidation, high margin use, large unrealized loss and high exposure. Informational only.</li>
-      <li><b>Stop-loss / take-profit</b> — settings are saved, but they only execute when the status reads <span class="tag ok">Armed</span>. A <span class="tag warn">Not armed</span> trigger does not protect a position.</li></ul>`],
+    ['risk', 'Stop-loss and take-profit', `<ul><li>Stop-loss and take-profit settings can be saved under Portfolio.</li>
+      <li>They only execute when the status reads <span class="tag ok">Armed</span>. A <span class="tag warn">Not armed</span> trigger does not protect a position.</li></ul>`],
     ['faq', 'FAQ', `<p><b>Why is the leaderboard empty?</b><br>It only counts real trades made on LEVERINK, and trading is not switched on yet.</p>
-      <p><b>Are the prices real?</b><br>Yes. They are live market prices from ${esc(FEED.label)}, not generated by LEVERINK.</p>
+      <p><b>Are the prices real?</b><br>Yes. They are live prices from an external exchange market-data feed. LEVERINK does not generate or adjust them.</p>
       <p><b>Does connecting my wallet cost anything?</b><br>No. You sign a message; no transaction is sent.</p>
       <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
   ];
@@ -1043,10 +1131,12 @@
     clearInterval(state.timer);
     state.timer = null;
     destroyChart();
+    destroyBook();
     const id = ++state.renderId;
     const alive = () => id === state.renderId;
     const match = ROUTES.map(([re, view, nav]) => ({ m: location.pathname.match(re), view, nav })).find((r) => r.m);
     $$('#nav a[data-nav]').forEach((a) => a.classList.toggle('active', !!match && a.dataset.nav === match.nav));
+    document.body.classList.toggle('wide', !!match && match.view === viewTrade);
     if (!match) {
       app.innerHTML = `<div class="view">${panel('Not found', empty('Page not found', 'This page does not exist.') + '<div class="row" style="justify-content:center"><a class="btn" href="/markets" data-link>Go to markets</a></div>')}</div>`;
       return;

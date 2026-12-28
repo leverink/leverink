@@ -301,3 +301,53 @@ label.check { display: flex; align-items: center; text-transform: none; color: v
   #chart { height: 340px; }
   .bigpx { font-size: 28px; }
 }
+
+/* ---------------------------------------------------------- trade terminal */
+body.wide main, body.wide .foot { max-width: 1640px; }
+.tradehead { display: flex; align-items: center; gap: 10px 28px; flex-wrap: wrap; padding: 10px 16px; margin-bottom: 14px; }
+.tradehead .bigpx { margin: 0 !important; font-size: 30px; }
+.mktpick select { font-family: var(--pixel); font-size: 12px; margin: 0; min-width: 190px; padding: 10px; }
+.tstat small { display: block; color: var(--dim); font-size: 16px; text-transform: uppercase; }
+.tstat span { font-size: 22px; }
+.tradegrid { display: grid; grid-template-columns: minmax(0, 1fr) 300px 320px; gap: 14px; margin-bottom: 14px; align-items: stretch; }
+.tradegrid .panel { margin: 0; padding: 12px; }
+.tradegrid .tabs { margin-bottom: 10px; }
+.chartbox #chart { height: 520px; }
+
+#book { font-size: 19px; }
+.bhead, .brow, .bspread { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 1px 6px; }
+.bhead { color: var(--dim); font-size: 16px; text-transform: uppercase; padding-bottom: 4px; }
+.bhead span:not(:first-child), .brow span:not(:first-child), .bspread span:not(:first-child) { text-align: right; }
+.brow { all: unset; box-sizing: border-box; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; padding: 1px 6px; width: 100%; position: relative; }
+button.brow { cursor: pointer; }
+button.brow:hover { outline: 1px solid var(--violet); }
+.brow.ask { background: linear-gradient(to left, rgba(251, 113, 133, .16) var(--d), transparent var(--d)); }
+.brow.bid { background: linear-gradient(to left, rgba(74, 222, 128, .14) var(--d), transparent var(--d)); }
+.bspread { color: var(--dim); background: var(--panel-2); margin: 4px 0; padding: 4px 6px; }
+
+.order { display: flex; flex-direction: column; gap: 10px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 0; }
+.seg button { box-shadow: none; background: var(--panel-2); border-color: var(--line); color: var(--dim); }
+.seg button.buy.on { background: #15803d; border-color: var(--pos); color: #fff; }
+.seg button.sell.on { background: #be123c; border-color: var(--neg); color: #fff; }
+.kv { display: flex; justify-content: space-between; gap: 10px; color: var(--dim); }
+.kv b { font-weight: 400; color: var(--text); }
+#o-submit { width: 100%; text-align: center; padding: 14px 10px; }
+#o-submit.buy { background: #15803d; border-color: var(--pos); }
+#o-submit.sell { background: #be123c; border-color: var(--neg); }
+.order .note { margin: 0; font-size: 18px; }
+
+@media (max-width: 1180px) {
+  .tradegrid { grid-template-columns: 1fr 1fr; }
+  .chartbox { grid-column: 1 / -1; }
+  .chartbox #chart { height: 420px; }
+}
+@media (max-width: 720px) {
+  .tradegrid { grid-template-columns: 1fr; }
+  .chartbox #chart { height: 340px; }
+}
+
+[hidden] { display: none !important; }
+.chartbox #chart { height: 600px; }
+@media (max-width: 1180px) { .chartbox #chart { height: 420px; } }
+@media (max-width: 720px) { .chartbox #chart { height: 340px; } }

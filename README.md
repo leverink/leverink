@@ -1,4 +1,4 @@
-# LEVERINK — ecosystem backend (C++20) 
+# LEVERINK — ecosystem backend (C++20)
 
 `leverinkd` is the server behind LEVERINK's premium features:
 
@@ -22,9 +22,10 @@ serves it on the same address as the API; leave it empty for API-only. The
 client shows only what the API returns: with no venue data it shows empty
 states, never sample data.
 
-**Live market data.** Prices, funding, volume and candles for the top 100
-perpetual markets are read by the browser straight from a public market-data
-feed (Hyperliquid's public API; see `FEED` at the top of `web/app.js` and
+**Live market data.** Prices, funding, volume, candles, order books and recent
+trades for the top 100 perpetual markets, and the connected wallet's trading
+account (balances, positions, orders, fills), are read by the browser straight
+from a public market-data feed (Hyperliquid's public API; see `FEED` at the top of `web/app.js` and
 `server.market_data_origins` in the config). It is read-only reference data:
 no orders are sent anywhere, and order entry stays disabled until LEVERINK is
 integrated with an exchange. Charts use TradingView Lightweight Charts
