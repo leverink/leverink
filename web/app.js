@@ -704,17 +704,29 @@
   function openWithdraw(available, onDone) {
     const lib = window.LVTrade;
     const max = (Math.floor((Number(available) || 0) * 100) / 100).toFixed(2);
+    let net = 'ink';
     const dlg = modal(`<h2>Withdraw USDC</h2>
-      <p>Move USDC from your trading account back to your own wallet on Arbitrum One. You sign one free message; no network fee is needed.</p>
-      <p class="note warn">Withdrawals arrive as USDC on <b>Arbitrum One</b>, not on Ink. Make sure your wallet can use Arbitrum One before you withdraw.</p>
+      <p>Move USDC from your trading account back to your own wallet. You sign one free message; no network fee is needed.</p>
+      <label>Send to network</label>
+      <div class="seg" style="margin:4px 0 12px"><button type="button" class="on" data-net="ink">Ink</button><button type="button" data-net="arb">Arbitrum One</button></div>
       <p class="kv"><span>Available to withdraw</span><b>$${esc(max)}</b></p>
       <label>Amount (USDC) <button type="button" class="ghost small" id="w-max">Max ${esc(max)}</button><input id="w-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
-      <p class="kv" style="margin-top:10px"><span>Goes to</span><b class="mono">${esc(short(state.address))} (your wallet)</b></p>
+      <p class="kv" style="margin-top:10px"><span>Goes to</span><b class="mono">${esc(short(state.address))} (your wallet) on <span id="w-net">Ink</span></b></p>
       <div class="note warn"><ul>
-        <li>The exchange deducts its withdrawal fee (about 1 USDC) from the amount.</li>
+        <li id="w-fee"></li>
         <li>It usually arrives in a few minutes.</li>
         <li>Only money not tied up in open positions can be withdrawn.</li></ul></div>
       <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="w-go">Withdraw</button></div>`);
+    const MIN = { ink: 2, arb: 1 }; // must be more than the fees, or the transfer cannot complete
+    const paintNet = () => {
+      $$('[data-net]', dlg).forEach((b) => b.classList.toggle('on', b.dataset.net === net));
+      $('#w-net', dlg).textContent = net === 'ink' ? 'Ink' : 'Arbitrum One';
+      $('#w-fee', dlg).textContent = net === 'ink'
+        ? `A bridge fee is deducted from the amount. A wallet's first withdrawal also has a one-time 1 USDC fee. Withdraw more than ${MIN.ink} USDC.`
+        : 'The exchange deducts its withdrawal fee (about 1 USDC) from the amount.';
+    };
+    $$('[data-net]', dlg).forEach((b) => { b.onclick = () => { net = b.dataset.net; paintNet(); }; });
+    paintNet();
     $('#w-max', dlg).onclick = () => { $('#w-amt', dlg).value = max; };
     $('#w-go', dlg).onclick = async () => {
       const btn = $('#w-go', dlg);
@@ -722,18 +734,20 @@
         if (!lib) throw new Error('The trading module did not load. Reload the page.');
         const text = $('#w-amt', dlg).value.trim().replace(/,/g, '');
         const units = usdcUnits(text);
-        if (units <= 1000000n) throw new Error('Enter more than 1 USDC, the withdrawal fee.');
+        if (units <= BigInt(MIN[net]) * 1000000n) throw new Error(`Enter more than ${MIN[net]} USDC, to cover the fees.`);
         if (units > usdcUnits(max)) throw new Error(`You can withdraw up to ${max} USDC.`);
         const provider = currentProvider();
         if (!provider) throw new Error('Wallet not found. Disconnect and connect your wallet again.');
         const accounts = await provider.request({ method: 'eth_requestAccounts' });
         if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
-        await switchToArbitrum(provider);
+        await switchToArbitrum(provider); // the exchange's withdrawal message is signed against Arbitrum One
         btn.disabled = true; btn.textContent = 'Sign in wallet…';
-        await lib.withdraw(provider, state.address, text);
+        if (net === 'ink') await lib.withdrawToChain(provider, state.address, String(Number(text)), INK.domain);
+        else await lib.withdraw(provider, state.address, text);
+        switchToInk(provider); // back to the network the site reads balances on
         closeModal();
         walletCache.at = 0;
-        toast('Withdrawal requested. It usually reaches your wallet in a few minutes.');
+        toast(`Withdrawal requested. It usually reaches your wallet on ${net === 'ink' ? 'Ink' : 'Arbitrum One'} in a few minutes.`);
         if (onDone) onDone();
       } catch (err) {
         btn.disabled = false; btn.textContent = 'Withdraw';
@@ -1699,8 +1713,10 @@
         <section><h2>Rules</h2>
           <table><tbody>
           <tr><th>Destination</th><td>Your own wallet address only. It cannot be changed.</td></tr>
-          <tr><th>Network</th><td><b>Arbitrum One</b>, not Ink</td></tr>
-          <tr><th>Fee</th><td>About 1 USDC, deducted by the exchange</td></tr>
+          <tr><th>Network</th><td><b>Ink</b> by default. You can choose Arbitrum One instead.</td></tr>
+          <tr><th>Fee to Ink</th><td>A bridge fee deducted from the amount, plus a one-time 1 USDC fee on a wallet's first withdrawal</td></tr>
+          <tr><th>Fee to Arbitrum One</th><td>About 1 USDC, deducted by the exchange</td></tr>
+          <tr><th>Minimum</th><td>More than 2 USDC to Ink, more than 1 USDC to Arbitrum One</td></tr>
           <tr><th>Arrival</th><td>Usually a few minutes</td></tr></tbody></table></section>
         <section><h2>What you can withdraw</h2>
           <p>Only balance that is not being used as margin. Close or reduce positions to free more.</p></section>`],
@@ -1713,7 +1729,7 @@
           <p>Perpetual markets exchange a funding payment between longs and shorts every hour. Depending on the rate and your side, you pay it or receive it. The current rate is shown at the top of each market.</p></section>
         <section><h2>Deposit and withdrawal fees</h2>
           <ul><li>Deposits: a network fee in ETH on Ink, and a small bridge fee in USDC.</li>
-          <li>Withdrawals: about 1 USDC, deducted by the exchange.</li></ul></section>
+          <li>Withdrawals: a bridge fee to Ink (plus a one-time 1 USDC fee on a wallet's first withdrawal), or about 1 USDC to Arbitrum One.</li></ul></section>
         <section><h2>What is free</h2>
           <p>Connecting, signing in, enabling trading, cancelling orders and using the watchlist cost nothing.</p></section>`],
     ]],
@@ -1789,7 +1805,7 @@
         <section><h2>Are the trades real?</h2><p>Yes. Each order is a real order on a real order book, with real funds.</p></section>
         <section><h2>Can I lose money?</h2><p>Yes. See <a href="/docs/risks" data-link>Risks</a>.</p></section>
         <section><h2>Why is my liquidation price None?</h2><p>Your balance covers the whole position. See <a href="/docs/liquidation" data-link>Liquidation</a>.</p></section>
-        <section><h2>Why did my withdrawal arrive on Arbitrum?</h2><p>Withdrawals are paid out on Arbitrum One. See <a href="/docs/withdrawals" data-link>Withdrawals</a>.</p></section>
+        <section><h2>Which network do withdrawals arrive on?</h2><p>Ink by default. You can choose Arbitrum One in the Withdraw window. See <a href="/docs/withdrawals" data-link>Withdrawals</a>.</p></section>
         <section><h2>Does connecting my wallet cost anything?</h2><p>No. You sign a message; no transaction is sent.</p></section>
         <section><h2>Where are the leaderboard and rewards?</h2><p>Coming soon.</p></section>
         <section><h2>Where are the terms?</h2><p>See the <a href="/terms" data-link>Terms of Use</a> and <a href="/terms#privacy" data-link>Privacy</a>.</p></section>`],

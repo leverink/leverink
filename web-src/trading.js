@@ -30,6 +30,17 @@ window.LVTrade = {
     const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
     return new ExchangeClient({ transport, wallet }).withdraw3({ destination: userAddress, amount });
   },
+  // Withdraws USDC from the trading (perps) balance to the user's own address
+  // on another network through Circle's CCTP. `domain` is the CCTP domain of
+  // the destination (21 = Ink), not an EVM chain id. Empty `data` asks the
+  // bridge to deliver the funds automatically. Signed by the user's wallet.
+  withdrawToChain(provider, userAddress, amount, domain) {
+    const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
+    return new ExchangeClient({ transport, wallet }).sendToEvmWithData({
+      token: 'USDC', amount, sourceDex: '', destinationRecipient: userAddress,
+      addressEncoding: 'hex', destinationChainId: domain, gasLimit: 200000, data: '0x',
+    });
+  },
   // The site's own fee: the account owner approves a maximum rate once, with
   // their own wallet. `maxFeeRate` is a percentage string such as "0.03%".
   approveBuilderFee(provider, userAddress, builder, maxFeeRate) {
