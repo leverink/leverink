@@ -610,8 +610,7 @@
       <div class="note warn"><ul>
         <li>Minimum ${ARBITRUM.minDeposit} USDC. A smaller deposit is not credited and cannot be recovered.</li>
         <li>Needs a little ETH on Arbitrum for the network fee.</li>
-        <li>Funds are sent to the Hyperliquid exchange bridge and held by that exchange, not by LEVERINK. It usually arrives within a minute.</li>
-        <li>New feature: try a small amount first.</li></ul></div>
+        <li>It usually arrives within a minute.</li></ul></div>
       <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="d-go">Deposit</button></div>`);
     $('#d-max', dlg).onclick = () => { $('#d-amt', dlg).value = max; };
     $('#d-go', dlg).onclick = async () => {
@@ -852,6 +851,15 @@
   }
   const usd = (v, dp = 2) => (v === undefined || v === null || v === '' ? '—' : '$' + num(v, dp));
 
+  // Take-profit / stop-loss orders currently attached to a coin's position.
+  const tpslOrders = (acct, coin) => acct.orders.filter((o) => o.coin === coin && o.isTrigger && o.reduceOnly);
+  const isTp = (o) => /take profit/i.test(o.orderType || '');
+  function tpslText(acct, coin) {
+    const list = tpslOrders(acct, coin);
+    const tp = list.find(isTp), sl = list.find((o) => !isTp(o));
+    return `${tp ? esc(tp.triggerPx) : '—'} / ${sl ? esc(sl.triggerPx) : '—'}`;
+  }
+
   function positionsTable(acct, actions = false) {
     const rows = (acct.perp.assetPositions || []).map((ap) => ap.position).filter((p) => p && Number(p.szi) !== 0).map((p) => {
       const long = Number(p.szi) > 0;
@@ -862,9 +870,10 @@
         <td>${c ? `<span data-px="${esc(p.coin)}">${fmtPx(c.price)}</span>` : '—'}</td>
         <td>${signed(p.unrealizedPnl, 2)}${p.returnOnEquity !== undefined ? ' <span class="dim">(' + (Number(p.returnOnEquity) * 100).toFixed(1) + '%)</span>' : ''}</td>
         <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '—'}</td><td>${usd(p.marginUsed)}</td>
-        <td>${actions ? `<button class="ghost small" data-closep="${esc(p.coin)}">Close</button>` : ''}</td></tr>`;
+        <td>${tpslText(acct, p.coin)}</td>
+        <td>${actions ? `<button class="ghost small" data-tpsl="${esc(p.coin)}">TP/SL</button> <button class="ghost small" data-closep="${esc(p.coin)}">Close</button>` : ''}</td></tr>`;
     }).join('');
-    return rows ? table(['<Market', 'Side', 'Size', 'Value', 'Entry', 'Price', 'Unrealized PnL', 'Liq. price', 'Margin', ''], rows) : empty('No open positions', 'You have no open positions.');
+    return rows ? table(['<Market', 'Side', 'Size', 'Value', 'Entry', 'Price', 'Unrealized PnL', 'Liq. price', 'Margin', 'TP / SL', ''], rows) : empty('No open positions', 'You have no open positions.');
   }
 
   function ordersTable(acct, actions = false) {
@@ -1130,22 +1139,71 @@
       const lib = tradingLib();
       const cancel = e.target.closest('[data-cancelo]');
       const close = e.target.closest('[data-closep]');
+      const tpsl = e.target.closest('[data-tpsl]');
       if (!lib || !agentKey()) return;
       if (cancel) {
         const c = feed.map.get(cancel.dataset.coin);
         if (c) run(async () => { const r = await lib.cancel(agentKey(), c.idx, Number(cancel.dataset.cancelo)); const st = r && r.response && r.response.data && r.response.data.statuses && r.response.data.statuses[0]; if (st && st.error) throw new Error(st.error); return 'Order cancelled'; });
-      } else if (close) {
-        const c = feed.map.get(close.dataset.closep);
-        const p = ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((x) => x && x.coin === close.dataset.closep);
+      } else if (close || tpsl) {
+        const name = (close || tpsl).dataset.closep || (close || tpsl).dataset.tpsl;
+        const c = feed.map.get(name);
+        const p = ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((x) => x && x.coin === name);
         if (!c || !p) return;
-        const buy = Number(p.szi) < 0;
-        const size = String(p.szi).replace('-', '');
-        const dlg = modal(`<h2>Close position</h2><p>${buy ? 'Buy' : 'Sell'} ${esc(size)} ${esc(c.name)} at market to close your ${buy ? 'short' : 'long'}.</p>
-          <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="c-yes">Close position</button></div>`);
-        $('#c-yes', dlg).onclick = () => {
-          closeModal();
-          run(async () => orderOutcome(await lib.order(agentKey(), { orders: [{ a: c.idx, b: buy, p: lib.formatPrice(String(c.price * (buy ? 1.05 : 0.95)), c.szDecimals), s: size, r: true, t: { limit: { tif: 'Ioc' } } }], grouping: 'na' })));
-        };
+        const long = Number(p.szi) > 0;
+        const full = String(p.szi).replace('-', '');
+        if (close) {
+          // Close all or part of the position, at market or at a limit price.
+          const dlg = modal(`<h2>Close ${esc(c.name)} position</h2>
+            <p class="kv"><span>${long ? 'Long' : 'Short'} size</span><b>${esc(full)} ${esc(c.name)}</b></p>
+            <label>Size to close (${esc(c.name)})<input id="x-size" inputmode="decimal" value="${esc(full)}" autocomplete="off"></label>
+            <div class="row" style="margin:8px 0">${[25, 50, 75, 100].map((q) => `<button type="button" class="ghost small" data-pct="${q}">${q}%</button>`).join('')}</div>
+            <label>Limit price (leave blank to close at market)<input id="x-px" inputmode="decimal" placeholder="market" autocomplete="off"></label>
+            <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="c-yes">Close position</button></div>`);
+          $$('[data-pct]', dlg).forEach((b) => {
+            b.onclick = () => { try { $('#x-size', dlg).value = Number(b.dataset.pct) === 100 ? full : lib.formatSize(String((Number(full) * Number(b.dataset.pct)) / 100), c.szDecimals); } catch { $('#x-size', dlg).value = full; } };
+          });
+          $('#c-yes', dlg).onclick = () => {
+            const sizeText = $('#x-size', dlg).value.trim();
+            const pxText = $('#x-px', dlg).value.trim().replace(/,/g, '');
+            closeModal();
+            run(async () => {
+              let size;
+              try { size = lib.formatSize(sizeText, c.szDecimals); } catch { throw new Error('Enter a size to close.'); }
+              if (Number(size) > Number(full)) size = full;
+              const px = pxText ? lib.formatPrice(pxText, c.szDecimals) : lib.formatPrice(String(c.price * (long ? 0.95 : 1.05)), c.szDecimals);
+              return orderOutcome(await lib.order(agentKey(), { orders: [{ a: c.idx, b: !long, p: px, s: size, r: true, t: { limit: { tif: pxText ? 'Gtc' : 'Ioc' } } }], grouping: 'na' }));
+            });
+          };
+        } else {
+          // Set or replace the take-profit / stop-loss attached to the position.
+          const existing = tpslOrders(ticket.acct, c.name);
+          const curTp = existing.find(isTp), curSl = existing.find((o) => !isTp(o));
+          const dlg = modal(`<h2>${esc(c.name)} take profit / stop loss</h2>
+            <p class="kv"><span>${long ? 'Long' : 'Short'} ${esc(full)} ${esc(c.name)}</span><b>entry ${esc(p.entryPx)} · now ${fmtPx(c.price)}</b></p>
+            <label>Take profit at<input id="t-tp" inputmode="decimal" value="${esc(curTp ? curTp.triggerPx : '')}" placeholder="no take profit" autocomplete="off"></label>
+            <label style="margin-top:10px">Stop loss at<input id="t-sl" inputmode="decimal" value="${esc(curSl ? curSl.triggerPx : '')}" placeholder="no stop loss" autocomplete="off"></label>
+            <p class="dim" style="margin-top:8px">When the price reaches a level, the whole position is closed at market. Clear a box to remove that level.</p>
+            <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="c-yes">Save</button></div>`);
+          $('#c-yes', dlg).onclick = () => {
+            const want = { tp: $('#t-tp', dlg).value.trim().replace(/,/g, ''), sl: $('#t-sl', dlg).value.trim().replace(/,/g, '') };
+            closeModal();
+            run(async () => {
+              const orders = [];
+              for (const kind of ['tp', 'sl']) {
+                if (!want[kind]) continue;
+                let trig;
+                try { trig = lib.formatPrice(want[kind], c.szDecimals); } catch { throw new Error((kind === 'tp' ? 'Take profit' : 'Stop loss') + ' price is not valid.'); }
+                const above = Number(trig) > c.price;
+                if ((kind === 'tp') === (long ? !above : above)) throw new Error(`${kind === 'tp' ? 'Take profit' : 'Stop loss'} must be ${(kind === 'tp') === long ? 'above' : 'below'} the current price for a ${long ? 'long' : 'short'}.`);
+                orders.push({ a: c.idx, b: !long, p: trig, s: full, r: true, t: { trigger: { isMarket: true, triggerPx: trig, tpsl: kind } } });
+              }
+              for (const o of existing) await lib.cancel(agentKey(), c.idx, Number(o.oid)); // replace the old levels
+              if (!orders.length) return 'Take profit and stop loss removed';
+              orderOutcome(await lib.order(agentKey(), { orders, grouping: 'positionTpsl' }));
+              return 'Take profit / stop loss saved';
+            });
+          };
+        }
       }
     };
     function refreshWallet() {
@@ -1406,7 +1464,8 @@
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
       <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
       <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet on Arbitrum One. You sign a message; the exchange deducts its withdrawal fee.</li>
-      <li>Positions, open orders and trade history appear under the chart. Use Close and Cancel there.</li>
+      <li>A market order fills immediately at the best available price; a limit order waits until the market reaches your price.</li>
+      <li>Positions, open orders and trade history appear under the chart. On a position, <b>TP/SL</b> sets or edits its take-profit and stop-loss, and <b>Close</b> closes all or part of it at market or at a limit price. Cancel resting orders under Open orders.</li>
       <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
       <li>It also shows the USDC and ETH your wallet holds on Arbitrum One. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
