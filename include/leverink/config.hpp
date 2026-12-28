@@ -49,7 +49,8 @@ struct Config {
   // (added to the Content-Security-Policy connect-src directive).
   std::vector<std::string> market_data_origins = {"https://api.hyperliquid.xyz",
                                                   "wss://api.hyperliquid.xyz",
-                                                  "https://arb1.arbitrum.io"};
+                                                  "https://rpc-gel.inkonchain.com",
+                                                  "https://iris-api.circle.com"};
 
   // When set (>= 32 chars), sign-in is stateless: challenges and session
   // tokens are signed with this secret instead of being stored in the

@@ -15,15 +15,33 @@
   };
   const LINKS = { x: 'https://x.com', github: 'https://github.com' };
 
-  // Wallet balances are read on Arbitrum One, the network trading deposits use.
+  // Wallet balances and deposits use native USDC on Ink.
+  // Addresses are from Circle's published contract lists (USDC contract
+  // addresses, CCTP contract addresses, HyperCore CCTP contracts).
+  const INK = {
+    name: 'Ink',
+    chainId: '0xdef1', // 57073
+    rpc: 'https://rpc-gel.inkonchain.com',
+    usdc: '0x2D270e6886d130D724215A266106e6832161EAEd', // native USDC (6 decimals)
+    messenger: '0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d', // CCTP TokenMessengerV2 on Ink
+    domain: 21, // CCTP domain of Ink
+    // Deposits are burned on Ink and minted to this forwarder contract, which
+    // credits the trading account. Both recipient and caller must be this
+    // address or the funds cannot be recovered.
+    forwarder: '0xb21D281DEdb17AE5B501F6AA8256fe38C4e45757',
+    forwarderDomain: 19,
+    feeApi: 'https://iris-api.circle.com/v2/burn/USDC/fees/21/19?forward=true&hyperCoreDeposit=true',
+    minDeposit: 5, // USDC
+    params: {
+      chainId: '0xdef1', chainName: 'Ink', rpcUrls: ['https://rpc-gel.inkonchain.com'],
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://explorer.inkonchain.com'],
+    },
+  };
+  // Trading approvals and withdrawals are signed against Arbitrum One, and
+  // withdrawals arrive there: that is fixed by the exchange.
   const ARBITRUM = {
+    name: 'Arbitrum One',
     chainId: '0xa4b1',
-    rpc: 'https://arb1.arbitrum.io/rpc',
-    usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', // native USDC (6 decimals)
-    // Exchange deposit bridge on Arbitrum, from the exchange's developer docs
-    // (bridge2 page). Marked "legacy/deprecated" there: re-check before launch.
-    bridge: '0x2df1c51e09aecf9cacb7bc98cb1742757f163df7',
-    minDeposit: 5, // USDC; smaller deposits are not credited
     params: {
       chainId: '0xa4b1', chainName: 'Arbitrum One', rpcUrls: ['https://arb1.arbitrum.io/rpc'],
       nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://arbiscan.io'],
@@ -476,7 +494,7 @@
       const accounts = await provider.request({ method: 'eth_requestAccounts' });
       const address = accounts && accounts[0];
       if (!address) throw new Error('The wallet returned no account');
-      await switchToArbitrum(provider);
+      await switchToInk(provider);
       const challenge = await api('POST', '/v1/auth/challenge', { address });
       const hex = '0x' + [...new TextEncoder().encode(challenge.message)].map((b) => b.toString(16).padStart(2, '0')).join('');
       const signature = await provider.request({ method: 'personal_sign', params: [hex, address] });
@@ -523,12 +541,12 @@
     return hit ? hit.provider : window.ethereum || null;
   }
   async function arbRpc(method, params) {
-    const res = await fetch(ARBITRUM.rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+    const res = await fetch(INK.rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
     const j = await res.json();
     if (!res.ok || j.error || typeof j.result !== 'string') throw new Error('rpc');
     return j.result;
   }
-  // Public RPC first (with one retry), then the user's own wallet if it is on Arbitrum.
+  // Public RPC first (with one retry), then the user's own wallet if it is on Ink.
   async function arbCall(method, params) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try { return await arbRpc(method, params); } catch { await new Promise((r) => setTimeout(r, 700)); }
@@ -536,7 +554,7 @@
     const provider = currentProvider();
     if (provider) {
       const chain = await provider.request({ method: 'eth_chainId' });
-      if (String(chain).toLowerCase() === ARBITRUM.chainId) return provider.request({ method, params });
+      if (String(chain).toLowerCase() === INK.chainId) return provider.request({ method, params });
     }
     throw new Error('Wallet balance lookup failed');
   }
@@ -552,23 +570,25 @@
     if (walletCache.address === address && Date.now() - walletCache.at < 20000) return walletCache.value;
     const padded = '0x70a08231' + '0'.repeat(24) + address.slice(2).toLowerCase(); // balanceOf(address)
     const [usdc, eth] = await Promise.all([
-      arbCall('eth_call', [{ to: ARBITRUM.usdc, data: padded }, 'latest']),
+      arbCall('eth_call', [{ to: INK.usdc, data: padded }, 'latest']),
       arbCall('eth_getBalance', [address, 'latest']),
     ]);
     const value = { usdc: unitsFromHex(usdc, 6, 2), eth: unitsFromHex(eth, 18, 5) };
     Object.assign(walletCache, { address, at: Date.now(), value });
     return value;
   }
-  // Asks the wallet to move to Arbitrum One. Never blocks sign-in if refused.
-  async function switchToArbitrum(provider) {
+  // Asks the wallet to move to a network. Never blocks sign-in if refused.
+  async function switchTo(provider, chain) {
     try {
-      await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ARBITRUM.chainId }] });
+      await provider.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: chain.chainId }] });
     } catch (err) {
       if (err && err.code === 4902) {
-        try { await provider.request({ method: 'wallet_addEthereumChain', params: [ARBITRUM.params] }); } catch { /* declined */ }
+        try { await provider.request({ method: 'wallet_addEthereumChain', params: [chain.params] }); } catch { /* declined */ }
       }
     }
   }
+  const switchToInk = (provider) => switchTo(provider, INK);
+  const switchToArbitrum = (provider) => switchTo(provider, ARBITRUM);
 
   // ---------------------------------------------------------------- deposit
   // Converts "7.71" to integer USDC units (6 decimals) without floats.
@@ -577,25 +597,74 @@
     if (!m) throw new Error('Enter an amount like 7.5');
     return BigInt(m[1]) * 1000000n + BigInt((m[2] || '').padEnd(6, '0') || '0');
   }
-  // Sends USDC from the user's wallet to the exchange bridge: a standard
-  // ERC-20 transfer the user confirms in their wallet.
-  async function sendDeposit(amountText) {
+  const word = (hex) => String(hex).replace(/^0x/, '').toLowerCase().padStart(64, '0');
+  // Bridge fee for an Ink deposit, quoted live by Circle. Returns the most the
+  // bridge may deduct (in USDC units) and the finality level to request.
+  async function depositQuote(units) {
+    let rows;
+    try {
+      const res = await fetch(INK.feeApi);
+      rows = await res.json();
+      if (!res.ok || !Array.isArray(rows) || !rows.length) throw new Error('quote');
+    } catch { throw new Error('Could not get the bridge fee right now. Nothing was sent. Try again in a minute.'); }
+    const row = rows.find((r) => r.finalityThreshold === 1000) || rows.find((r) => r.finalityThreshold === 2000) || rows[0];
+    const fwd = row.forwardFee && (row.forwardFee.high ?? row.forwardFee.med);
+    const bps = Number(row.minimumFee);
+    if (!Number.isFinite(Number(fwd)) || !Number.isFinite(bps) || bps < 0 || bps > 100) throw new Error('The bridge fee quote looked wrong. Nothing was sent.');
+    // protocol fee: bps of the amount (bps may be fractional), plus a 20% buffer
+    const protocol = (units * BigInt(Math.ceil(bps * 100)) + 999999n) / 1000000n;
+    const maxFee = BigInt(Math.ceil(Number(fwd))) + (protocol * 12n + 9n) / 10n;
+    return { maxFee, threshold: row.finalityThreshold === 2000 ? 2000 : 1000 };
+  }
+  // Call data for TokenMessengerV2.depositForBurnWithHook: burns USDC on Ink
+  // and tells the forwarder to credit `recipient`'s perps trading balance.
+  function depositCallData(units, recipient, maxFee, threshold) {
+    const fwd = word(INK.forwarder);
+    // hook: "cctp-forward" padded to 24 bytes, version 0, length 24, recipient (20 bytes), dex 0 = perps
+    const hook = '636374702d666f72776172640000000000000000000000000000000000000018' + recipient.replace(/^0x/, '').toLowerCase() + '00000000';
+    return '0x779b432d' + word(units.toString(16)) + word(INK.forwarderDomain.toString(16)) + fwd + word(INK.usdc) + fwd
+      + word(maxFee.toString(16)) + word(threshold.toString(16)) + word('100') + word((hook.length / 2).toString(16)) + hook.padEnd(128, '0');
+  }
+  async function waitForReceipt(hash) {
+    for (let i = 0; i < 45; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      try {
+        const res = await fetch(INK.rpc, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getTransactionReceipt', params: [hash] }) });
+        const j = await res.json();
+        if (j.result) { if (j.result.status === '0x1') return; throw new Error('failed'); }
+      } catch (e) { if (e.message === 'failed') throw new Error('The approval transaction failed. Nothing was deposited.'); }
+    }
+    throw new Error('The approval is taking too long to confirm. Nothing was deposited. Try again shortly.');
+  }
+  // Deposits USDC from the user's wallet on Ink into their trading account.
+  // The user confirms an approval (only when needed, for the exact amount) and
+  // then the deposit itself.
+  async function sendDeposit(amountText, onStep = () => {}) {
     const provider = currentProvider();
     if (!provider) throw new Error('Wallet not found. Disconnect and connect your wallet again.');
     const units = usdcUnits(amountText);
-    if (units < BigInt(ARBITRUM.minDeposit) * 1000000n) throw new Error(`The minimum deposit is ${ARBITRUM.minDeposit} USDC. Smaller deposits are not credited.`);
+    if (units < BigInt(INK.minDeposit) * 1000000n) throw new Error(`The minimum deposit is ${INK.minDeposit} USDC.`);
     const accounts = await provider.request({ method: 'eth_requestAccounts' });
     if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
-    await switchToArbitrum(provider);
+    await switchToInk(provider);
     const chain = await provider.request({ method: 'eth_chainId' });
-    if (String(chain).toLowerCase() !== ARBITRUM.chainId) throw new Error('Switch your wallet to Arbitrum One, then try again.');
+    if (String(chain).toLowerCase() !== INK.chainId) throw new Error('Switch your wallet to the Ink network, then try again.');
     walletCache.at = 0;
     const wallet = await loadWallet(state.address);
-    if (units > usdcUnits(wallet.usdc)) throw new Error(`Your wallet holds ${wallet.usdc} USDC on Arbitrum.`);
-    if (Number(wallet.eth) <= 0) throw new Error('Your wallet has no ETH on Arbitrum to pay the network fee. Add a small amount of ETH on Arbitrum (a few cents is enough), then try again.');
-    const pad = (hex) => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
-    const data = '0xa9059cbb' + pad(ARBITRUM.bridge) + pad(units.toString(16)); // transfer(address,uint256)
-    const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: accounts[0], to: ARBITRUM.usdc, data, value: '0x0' }] });
+    if (units > usdcUnits(wallet.usdc)) throw new Error(`Your wallet holds ${wallet.usdc} USDC on Ink.`);
+    if (Number(wallet.eth) <= 0) throw new Error('Your wallet has no ETH on Ink to pay the network fee. Add a small amount of ETH on Ink (a few cents is enough), then try again.');
+    const quote = await depositQuote(units);
+    if (quote.maxFee * 2n >= units) throw new Error('The bridge fee is too large compared with this amount. Deposit more.');
+    const allowance = BigInt(await arbCall('eth_call', [{ to: INK.usdc, data: '0xdd62ed3e' + word(state.address) + word(INK.messenger) }, 'latest']));
+    if (allowance < units) {
+      onStep('Step 1 of 2: approve USDC in your wallet');
+      const approval = await provider.request({ method: 'eth_sendTransaction', params: [{ from: accounts[0], to: INK.usdc, data: '0x095ea7b3' + word(INK.messenger) + word(units.toString(16)), value: '0x0' }] });
+      onStep('Waiting for the approval to confirm');
+      await waitForReceipt(approval);
+    }
+    onStep('Confirm the deposit in your wallet');
+    const data = depositCallData(units, state.address, quote.maxFee, quote.threshold);
+    const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: accounts[0], to: INK.messenger, data, value: '0x0' }] });
     walletCache.at = 0;
     return hash;
   }
@@ -603,23 +672,26 @@
   function openDeposit(walletUsdc, onDone) {
     const max = (Math.floor((Number(walletUsdc) || 0) * 100) / 100).toFixed(2);
     const dlg = modal(`<h2>Deposit USDC</h2>
-      <p>Move USDC from your wallet into your trading account. You confirm one transaction in your wallet.</p>
-      <p class="kv"><span>In your wallet (Arbitrum)</span><b>$${esc(max)}</b></p>
-      ${Number(max) < ARBITRUM.minDeposit ? `<p class="note bad">Your wallet holds less than the ${ARBITRUM.minDeposit} USDC minimum on Arbitrum. Send USDC to your wallet on Arbitrum One first.</p>` : ''}
+      <p>Move USDC from your wallet on Ink into your trading account. You confirm it in your wallet.</p>
+      <p class="kv"><span>In your wallet (Ink)</span><b>$${esc(max)}</b></p>
+      ${Number(max) < INK.minDeposit ? `<p class="note bad">Your wallet holds less than the ${INK.minDeposit} USDC minimum on Ink. Send USDC to your wallet on the Ink network first.</p>` : ''}
       <label>Amount (USDC) <button type="button" class="ghost small" id="d-max">Max ${esc(max)}</button><input id="d-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
       <div class="note warn"><ul>
-        <li>Minimum ${ARBITRUM.minDeposit} USDC. A smaller deposit is not credited and cannot be recovered.</li>
-        <li>Needs a little ETH on Arbitrum for the network fee.</li>
-        <li>It usually arrives within a minute.</li></ul></div>
+        <li>Minimum ${INK.minDeposit} USDC.</li>
+        <li>Needs a little ETH on Ink for the network fee.</li>
+        <li>A small bridge fee is deducted from the amount<span id="d-fee"></span>.</li>
+        <li>The first deposit asks for two confirmations: an approval, then the deposit.</li>
+        <li>It usually arrives within a few minutes.</li></ul></div>
       <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="d-go">Deposit</button></div>`);
     $('#d-max', dlg).onclick = () => { $('#d-amt', dlg).value = max; };
+    depositQuote(1000000n).then((q) => { const el = $('#d-fee', dlg); if (el) el.textContent = ` (about $${(Number(q.maxFee) / 1e6).toFixed(2)} right now)`; }).catch(() => {});
     $('#d-go', dlg).onclick = async () => {
       const btn = $('#d-go', dlg);
       btn.disabled = true; btn.textContent = 'Confirm in wallet…';
       try {
-        await sendDeposit($('#d-amt', dlg).value.replace(/,/g, ''));
+        await sendDeposit($('#d-amt', dlg).value.replace(/,/g, ''), (step) => { btn.textContent = step; });
         closeModal();
-        toast('Deposit sent. Your trading balance updates when it arrives, usually within a minute.');
+        toast('Deposit sent. Your trading balance updates when it arrives, usually within a few minutes.');
         if (onDone) onDone();
       } catch (err) {
         btn.disabled = false; btn.textContent = 'Deposit';
@@ -634,6 +706,7 @@
     const max = (Math.floor((Number(available) || 0) * 100) / 100).toFixed(2);
     const dlg = modal(`<h2>Withdraw USDC</h2>
       <p>Move USDC from your trading account back to your own wallet on Arbitrum One. You sign one free message; no network fee is needed.</p>
+      <p class="note warn">Withdrawals arrive as USDC on <b>Arbitrum One</b>, not on Ink. Make sure your wallet can use Arbitrum One before you withdraw.</p>
       <p class="kv"><span>Available to withdraw</span><b>$${esc(max)}</b></p>
       <label>Amount (USDC) <button type="button" class="ghost small" id="w-max">Max ${esc(max)}</button><input id="w-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
       <p class="kv" style="margin-top:10px"><span>Goes to</span><b class="mono">${esc(short(state.address))} (your wallet)</b></p>
@@ -968,7 +1041,7 @@
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
           <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
-          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small></span><b id="o-wallet">—</b></div>
+          <div class="kv"><span>In wallet <small class="dim">(USDC, Ink)</small></span><b id="o-wallet">—</b></div>
           <div class="seg funds" id="o-funds" hidden><button type="button" class="ghost" id="o-dep">Deposit</button><button type="button" class="ghost" id="o-wd">Withdraw</button></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
           <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
@@ -996,7 +1069,7 @@
     const submit = $('#o-submit');
     const val = (id) => $(id).value.trim().replace(/,/g, '');
     const position = () => ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
-    const canDeposit = () => ticket.wallet >= ARBITRUM.minDeposit;
+    const canDeposit = () => ticket.wallet >= INK.minDeposit;
     const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? (canDeposit() ? 'deposit' : 'empty') : !ticket.approved ? 'enable' : 'trade');
     const refPrice = () => (ticket.type === 'limit' ? Number(val('#o-price')) : coin.price);
 
@@ -1017,7 +1090,7 @@
       $('#o-funds').hidden = !state.token; // Deposit and Withdraw are always available once signed in
       $('#o-note').hidden = m === 'trade';
       $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
-        : m === 'empty' ? `Your trading account is empty. Add at least ${ARBITRUM.minDeposit} USDC on Arbitrum to your wallet, then press Deposit.`
+        : m === 'empty' ? `Your trading account is empty. Add at least ${INK.minDeposit} USDC on Ink to your wallet, then press Deposit.`
         : m === 'deposit' ? 'Move your wallet USDC into your trading account with one confirmation, then trade.'
         : m === 'enable' ? 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.' : '';
     };
@@ -1262,14 +1335,14 @@
     function paint() {
       const ms = acct.perp.marginSummary || {};
       const walletHtml = wallet === null ? '<div class="loading">Loading wallet</div>'
-        : wallet === false ? empty('Wallet balance unavailable', 'The Arbitrum network could not be reached right now.')
+        : wallet === false ? empty('Wallet balance unavailable', 'The Ink network could not be reached right now.')
         : `<div class="stats">${stat('USDC', '$' + num(wallet.usdc, 2))}${stat('ETH (for network fees)', num(wallet.eth, 5))}</div>
-           <p class="note">What your wallet holds on Arbitrum One. Wallet funds are separate from your trading account below.${Number(wallet.usdc) === 0 ? ' If your wallet app shows USDC but this says $0.00, that USDC is on a different network.' : ''}</p>`;
+           <p class="note">What your wallet holds on Ink. Wallet funds are separate from your trading account below.${Number(wallet.usdc) === 0 ? ' If your wallet app shows USDC but this says $0.00, that USDC is on a different network.' : ''}</p>`;
       const balances = (acct.spot.balances || []).filter((b) => Number(b.total) !== 0);
       const hasAny = Number(ms.accountValue) > 0 || balances.length || acct.orders.length || acct.fills.length;
       app.innerHTML = `<div class="view">
         ${headHtml(`<a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a>`)}
-        ${panel('Wallet <span class="tag mute">Arbitrum One</span>', walletHtml)}
+        ${panel('Wallet <span class="tag mute">Ink</span>', walletHtml)}
         ${panel('Trading account', `<div class="row" style="margin-bottom:12px"><button id="p-dep">Deposit</button><button class="ghost" id="p-wd">Withdraw</button><a class="btn ghost" href="/trade" data-link>Trade</a></div><div class="stats">${stat('Account value', usd(ms.accountValue))}${stat('Available to trade', usd(acct.perp.withdrawable))}${stat('Position value', usd(ms.totalNtlPos))}${stat('Margin used', usd(ms.totalMarginUsed))}</div>
           ${hasAny ? '' : '<p class="note">This wallet has no trading balance, positions or history yet.</p>'}`)}
         ${balances.length ? panel('Balances', table(['<Asset', 'Total', 'In orders'], balances.map((b) => `<tr><td class="l">${esc(b.coin)}</td><td>${num(b.total, 4)}</td><td>${num(b.hold, 4)}</td></tr>`).join(''))) : ''}
@@ -1452,23 +1525,23 @@
     ['wallet', 'Connecting a wallet', `<ul><li>Any EVM wallet installed in your browser works (for example MetaMask, Rabby, OKX Wallet, Phantom or Rainbow).</li>
       <li>Signing in means signing a text message. It is free, sends no transaction and cannot move funds.</li>
       <li>LEVERINK never sees your private key or seed phrase and will never ask for them.</li>
-      <li>When you connect, your wallet is asked to switch to the Arbitrum One network. You can decline; signing in still works.</li>
+      <li>When you connect, your wallet is asked to switch to the Ink network. You can decline; signing in still works.</li>
       <li>You stay signed in on this browser for 7 days, or until you press <b>Disconnect</b>.</li></ul>`],
     ['markets', 'Markets and charts', `<ul><li>The Markets page lists the 100 perpetual markets with the highest 24-hour volume. Prices tick live; a green or red flash marks each move.</li>
       <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
       <li>Click a price in the order book to copy it into the order ticket.</li>
       <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
-    ['trading', 'Trading', `<ol><li><b>Deposit.</b> Press Deposit on the Trade page and confirm one transaction to move USDC from your wallet (on Arbitrum One) into your trading account. The minimum is 5 USDC, and you need a little ETH on Arbitrum for the network fee. It usually arrives within a minute.</li>
+    ['trading', 'Trading', `<ol><li><b>Deposit.</b> Press Deposit on the Trade page to move USDC from your wallet on Ink into your trading account. The minimum is 5 USDC, you need a little ETH on Ink for the network fee, and a small bridge fee is deducted from the amount. The first time, your wallet asks for an approval and then the deposit. It usually arrives within a few minutes.</li>
       <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
       <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
       <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
-      <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet on Arbitrum One. You sign a message; the exchange deducts its withdrawal fee.</li>
+      <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet. It arrives on Arbitrum One, not on Ink. You sign a message; the exchange deducts its withdrawal fee.</li>
       <li>A market order fills immediately at the best available price; a limit order waits until the market reaches your price.</li>
       <li>Positions, open orders and trade history appear under the chart. On a position, <b>TP/SL</b> sets or edits its take-profit and stop-loss, and <b>Close</b> closes all or part of it at market or at a limit price. Cancel resting orders under Open orders.</li>
       <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
-      <li>It also shows the USDC and ETH your wallet holds on Arbitrum One. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
+      <li>It also shows the USDC and ETH your wallet holds on Ink. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
       <li>Tokens on other networks are not shown.</li></ul>`],
     ['leaderboard', 'Leaderboard', `<ul><li>Weekly boards start Monday 00:00 UTC, monthly boards on the 1st, and all-time covers every trade.</li>
       <li>Rank by realized PnL, volume, ROI, win rate or number of trades; filter by market or minimum trades.</li>
@@ -1510,7 +1583,7 @@
         <section id="doc-privacy"><h2>Privacy and cookies</h2><ul>
           <li><b>What we store:</b> your wallet address, and anything you save: username, avatar link, profile visibility, watchlist, referral link and trigger settings.</li>
           <li><b>In your browser:</b> a sign-in token, your accepted-terms flag and display preferences are kept in local storage. There are no advertising or tracking cookies.</li>
-          <li><b>Third parties:</b> to show balances and market data, your browser sends your wallet address to the market-data provider and to a public Arbitrum network node. Wallet addresses and on-chain activity are public.</li>
+          <li><b>Third parties:</b> to show balances and market data, your browser sends your wallet address to the market-data provider and to a public Ink network node. For a deposit, a fee quote is requested from the bridge operator (Circle). Wallet addresses and on-chain activity are public.</li>
           <li><b>Removal:</b> press Disconnect to clear the sign-in token from this browser.</li></ul></section>
       </div></div>`;
     if (location.hash === '#privacy') { const el = $('#doc-privacy'); if (el) el.scrollIntoView(); }
