@@ -1403,9 +1403,8 @@
   // Leaderboard and Rewards are parked behind a "coming soon" page until they
   // are backed by real data and a funded reward program. Set to false to restore.
   const SOON = true;
-  const viewSoon = (title, line) => async () => {
-    app.innerHTML = `<div class="view"><div class="head"><div><h1>${esc(title)} <span class="tag mute">Coming soon</span></h1><p>${esc(line)}</p></div></div>
-      ${panel(esc(title), empty('Coming soon', 'This is not live yet. We will not show numbers here until they are real.') + '<p style="text-align:center;margin-top:14px"><a class="btn" href="/trade" data-link>Go to Trade</a></p>')}</div>`;
+  const viewSoon = (title) => async () => {
+    app.innerHTML = `<div class="view"><div class="panel" style="padding:110px 20px;text-align:center" aria-label="${esc(title)}"><h1 style="margin:0;font-size:28px">COMING SOON..</h1></div></div>`;
   };
 
   async function viewLeaderboard(alive) {
