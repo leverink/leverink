@@ -31,6 +31,15 @@ no orders are sent anywhere, and order entry stays disabled until LEVERINK is
 integrated with an exchange. Charts use TradingView Lightweight Charts
 (Apache-2.0, bundled in `web/vendor/`).
 
+**Trading.** The Trade page places real orders on the Hyperliquid exchange
+through `web/vendor/trading.js` (source and rebuild steps in `web-src/`). The
+user approves a browser-held trading key once ("Enable trading"); that key can
+place and cancel orders and set leverage, but cannot withdraw. Supported:
+market and limit orders, leverage, reduce-only, take-profit / stop-loss,
+cancel, close position. Deposits are not implemented. Every order passes a
+confirmation dialog. The signing output was cross-checked offline against the
+official Python SDK; it has not been exercised against the live exchange here.
+
 **Stateless sign-in.** With `LEVERINK_SESSION_SECRET` (or
 `LEVERINK_SESSION_SECRET_FILE`) set, sign-in challenges and session tokens are
 signed instead of stored, so sessions survive restarts and work across several

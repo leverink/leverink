@@ -353,3 +353,10 @@ button.brow:hover { outline: 1px solid var(--violet); }
 @media (max-width: 720px) { .chartbox #chart { height: 340px; } }
 
 #o-deposit { text-align: center; }
+
+.form.two { grid-template-columns: 1fr 1fr; gap: 8px; }
+input[type="range"] { padding: 0; height: 26px; accent-color: var(--violet); border: 0; background: transparent; }
+.order label b { color: var(--text); font-weight: 400; text-transform: none; }
+.order label .small { float: right; padding: 3px 6px; box-shadow: none; }
+#c-yes.sell { background: #be123c; border-color: var(--neg); }
+#c-yes.buy { background: #15803d; border-color: var(--pos); }

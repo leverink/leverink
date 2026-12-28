@@ -143,6 +143,8 @@
       const old = feed.map.get(u.name);
       all.push({
         name: u.name,
+        idx: i,
+        szDecimals: Number(u.szDecimals) || 0,
         symbol: symbolOf(u.name),
         maxLeverage: u.maxLeverage,
         price: old ? old.price : Number(c.midPx) || mark,
@@ -492,6 +494,7 @@
 
   function signOut(expired) {
     const token = state.token;
+    if (!expired && state.address) store.del('lv_agent_' + state.address);
     state.token = null;
     state.address = null;
     store.del('lv_token');
@@ -674,70 +677,6 @@
     bindStars(app, favs.set, () => render());
   }
 
-  // ---- stop-loss / take-profit
-  async function triggersPanel(markets, symbol) {
-    if (!markets.length) return '';
-    if (!state.token) return panel('Stop-loss / take-profit', needWallet('configure stop-loss and take-profit'));
-    const data = await api('GET', '/v1/risk/triggers');
-    const options = markets.map((m) => `<option${m.symbol === symbol ? ' selected' : ''}>${esc(m.symbol)}</option>`).join('');
-    const rows = data.triggers.map((t) => `<tr>
-      <td class="l">${esc(t.market)}</td><td>${t.kind === 'stop_loss' ? 'Stop-loss' : 'Take-profit'}</td><td>${esc(t.direction)}</td>
-      <td>${num(t.trigger_price, priceDp(t.trigger_price))}</td><td>${t.size === null ? 'Whole position' : num(t.size, 4)}</td>
-      <td><span class="tag ${t.status === 'armed' ? 'ok' : t.status === 'not_armed' ? 'warn' : 'mute'}">${esc(t.status.replace('_', ' '))}</span></td>
-      <td><button class="ghost small" data-edit="${t.id}" data-price="${esc(t.trigger_price)}" data-size="${esc(t.size ?? '')}">Edit</button>
-          <button class="ghost small" data-cancel="${t.id}">Cancel</button></td></tr>`).join('');
-    return `<section class="panel" id="triggers"><h2>Stop-loss / take-profit</h2>
-      ${data.execution.supported ? '' : `<p class="note bad" style="margin:0 0 14px">${esc(data.execution.warning)}</p>`}
-      ${data.triggers.length ? table(['<Market', 'Type', 'Position', 'Trigger price', 'Size', 'Status', ''], rows) : empty('No triggers', 'Nothing configured yet.')}
-      <form id="trigform" autocomplete="off" style="margin-top:14px"><div class="form">
-        <label>Market<select name="market">${options}</select></label>
-        <label>Type<select name="kind"><option value="stop_loss">Stop-loss</option><option value="take_profit">Take-profit</option></select></label>
-        <label>Position<select name="direction"><option value="long">Long</option><option value="short">Short</option></select></label>
-        <label>Trigger price<input name="trigger_price" inputmode="decimal" placeholder="0.00" required></label>
-        <label>Size (blank = all)<input name="size" inputmode="decimal" placeholder="whole position"></label>
-        <button type="submit">Save trigger</button></div></form></section>`;
-  }
-
-  function bindTriggers() {
-    const root = $('#triggers');
-    if (!root) return;
-    const form = $('#trigform');
-    if (form) form.onsubmit = async (e) => {
-      e.preventDefault();
-      const f = new FormData(form);
-      const body = { market: f.get('market'), kind: f.get('kind'), direction: f.get('direction'), trigger_price: String(f.get('trigger_price')).trim() };
-      const size = String(f.get('size') || '').trim();
-      if (size) body.size = size;
-      try {
-        const r = await api('POST', '/v1/risk/triggers', body);
-        toast(r.execution.supported ? 'Trigger armed' : 'Trigger saved — not armed, it will not execute', !r.execution.supported);
-        render();
-      } catch (err) { toast(err.message, true); }
-    };
-    $$('[data-cancel]', root).forEach((b) => {
-      b.onclick = async () => {
-        try { await api('DELETE', '/v1/risk/triggers/' + b.dataset.cancel); toast('Trigger cancelled'); render(); } catch (err) { toast(err.message, true); }
-      };
-    });
-    $$('[data-edit]', root).forEach((b) => {
-      b.onclick = () => {
-        const dlg = modal(`<h2>Edit trigger</h2><form id="editform" autocomplete="off">
-          <label>Trigger price<input name="trigger_price" inputmode="decimal" value="${esc(b.dataset.price)}" required></label>
-          <label style="margin-top:10px">Size (blank = whole position)<input name="size" inputmode="decimal" value="${esc(b.dataset.size)}"></label>
-          <div class="row" style="margin-top:14px;justify-content:flex-end"><button type="button" class="ghost" data-close>Close</button><button type="submit">Save</button></div></form>`);
-        $('#editform', dlg).onsubmit = async (e) => {
-          e.preventDefault();
-          const f = new FormData(e.target);
-          const size = String(f.get('size') || '').trim();
-          try {
-            await api('PATCH', '/v1/risk/triggers/' + b.dataset.edit, { trigger_price: String(f.get('trigger_price')).trim(), size: size || null });
-            closeModal(); toast('Trigger updated'); render();
-          } catch (err) { toast(err.message, true); }
-        };
-      };
-    });
-  }
-
   // ---- order book and recent trades (public market data, read-only)
   let bookCtl = null;
   function destroyBook() { if (bookCtl) { bookCtl.dispose(); bookCtl = null; } }
@@ -801,14 +740,14 @@
     const [perp, spot, orders, fills] = await Promise.all([
       feedPost({ type: 'clearinghouseState', user: address }),
       feedPost({ type: 'spotClearinghouseState', user: address }).catch(() => null),
-      feedPost({ type: 'openOrders', user: address }).catch(() => []),
+      feedPost({ type: 'frontendOpenOrders', user: address }).catch(() => feedPost({ type: 'openOrders', user: address }).catch(() => [])),
       feedPost({ type: 'userFills', user: address }).catch(() => []),
     ]);
     return { perp: perp || {}, spot: spot || {}, orders: Array.isArray(orders) ? orders : [], fills: Array.isArray(fills) ? fills : [] };
   }
   const usd = (v, dp = 2) => (v === undefined || v === null || v === '' ? '—' : '$' + num(v, dp));
 
-  function positionsTable(acct) {
+  function positionsTable(acct, actions = false) {
     const rows = (acct.perp.assetPositions || []).map((ap) => ap.position).filter((p) => p && Number(p.szi) !== 0).map((p) => {
       const long = Number(p.szi) > 0;
       const c = feed.map.get(p.coin);
@@ -817,15 +756,20 @@
         <td>${num(String(p.szi).replace('-', ''), 4)}</td><td>${usd(p.positionValue)}</td><td>${num(p.entryPx, priceDp(p.entryPx))}</td>
         <td>${c ? `<span data-px="${esc(p.coin)}">${fmtPx(c.price)}</span>` : '—'}</td>
         <td>${signed(p.unrealizedPnl, 2)}${p.returnOnEquity !== undefined ? ' <span class="dim">(' + (Number(p.returnOnEquity) * 100).toFixed(1) + '%)</span>' : ''}</td>
-        <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '—'}</td><td>${usd(p.marginUsed)}</td></tr>`;
+        <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '—'}</td><td>${usd(p.marginUsed)}</td>
+        <td>${actions ? `<button class="ghost small" data-closep="${esc(p.coin)}">Close</button>` : ''}</td></tr>`;
     }).join('');
-    return rows ? table(['<Market', 'Side', 'Size', 'Value', 'Entry', 'Price', 'Unrealized PnL', 'Liq. price', 'Margin'], rows) : empty('No open positions', 'You have no open positions.');
+    return rows ? table(['<Market', 'Side', 'Size', 'Value', 'Entry', 'Price', 'Unrealized PnL', 'Liq. price', 'Margin', ''], rows) : empty('No open positions', 'You have no open positions.');
   }
 
-  function ordersTable(acct) {
-    const rows = acct.orders.map((o) => `<tr><td class="l">${esc(when(o.timestamp))}</td><td>${esc(o.coin)}<span class="dim">-PERP</span></td>
-      <td class="${o.side === 'B' ? 'pos' : 'neg'}">${o.side === 'B' ? 'Buy' : 'Sell'}</td><td>${esc(o.limitPx)}</td><td>${esc(o.sz)}</td></tr>`).join('');
-    return rows ? table(['<Placed', 'Market', 'Side', 'Price', 'Size'], rows) : empty('No open orders', 'You have no resting orders.');
+  function ordersTable(acct, actions = false) {
+    const rows = acct.orders.map((o) => {
+      const kind = o.isTrigger ? (o.orderType || 'Trigger') : 'Limit';
+      return `<tr><td class="l">${esc(when(o.timestamp))}</td><td>${esc(o.coin)}<span class="dim">-PERP</span></td><td>${esc(kind)}${o.reduceOnly ? ' <span class="tag mute">Reduce</span>' : ''}</td>
+      <td class="${o.side === 'B' ? 'pos' : 'neg'}">${o.side === 'B' ? 'Buy' : 'Sell'}</td><td>${esc(o.isTrigger && o.triggerPx ? o.triggerPx : o.limitPx)}</td><td>${esc(o.sz)}</td>
+      <td>${actions ? `<button class="ghost small" data-cancelo="${esc(o.oid)}" data-coin="${esc(o.coin)}">Cancel</button>` : ''}</td></tr>`;
+    }).join('');
+    return rows ? table(['<Placed', 'Market', 'Type', 'Side', 'Price', 'Size', ''], rows) : empty('No open orders', 'You have no resting orders.');
   }
 
   function fillsTable(acct) {
@@ -835,6 +779,51 @@
     return rows ? table(['<Time', 'Market', 'Side', 'Price', 'Size', 'Fee', 'Closed PnL'], rows) : empty('No trades yet', 'Your fills appear here.');
   }
 
+  // ---- trading key ("agent"): created in this browser, approved once by the
+  // account owner's wallet. It can place and cancel orders, never withdraw.
+  const agentStoreKey = () => 'lv_agent_' + state.address;
+  const agentKey = () => (state.address ? store.get(agentStoreKey(), null) : null);
+  const tradingLib = () => window.LVTrade || null;
+
+  async function agentStillApproved() {
+    const key = agentKey();
+    if (!key || !tradingLib()) return false;
+    try {
+      const list = await feedPost({ type: 'extraAgents', user: state.address });
+      const mine = tradingLib().agentAddress(key).toLowerCase();
+      return Array.isArray(list) ? list.some((a) => String(a.address).toLowerCase() === mine) : true;
+    } catch { return true; } // cannot check right now: let the exchange decide on the next order
+  }
+
+  async function enableTrading() {
+    const lib = tradingLib();
+    const provider = currentProvider();
+    if (!lib) throw new Error('The trading module did not load. Reload the page.');
+    if (!provider) throw new Error('Wallet not found. Disconnect and connect your wallet again.');
+    const accounts = await provider.request({ method: 'eth_requestAccounts' });
+    if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
+    await switchToArbitrum(provider);
+    const agent = lib.newAgent();
+    await lib.approveAgent(provider, state.address, agent.address);
+    store.set(agentStoreKey(), agent.privateKey);
+  }
+
+  // Reads the first order status the exchange returned; throws on a rejection.
+  function orderOutcome(res) {
+    const statuses = res && res.response && res.response.data && res.response.data.statuses;
+    const first = Array.isArray(statuses) ? statuses[0] : null;
+    if (first && first.error) throw new Error(first.error);
+    if (first && first.filled) return `Filled ${first.filled.totalSz} at ${first.filled.avgPx}`;
+    if (first && first.resting) return 'Order placed';
+    return 'Order sent';
+  }
+  const tradeError = (err) => {
+    const msg = (err && err.message) || 'Order failed';
+    if (/api wallet|agent|does not exist/i.test(msg) && agentKey()) { store.del(agentStoreKey()); return 'Trading needs to be enabled again. ' + msg; }
+    if (err && err.code === 4001) return 'Request rejected in wallet';
+    return msg;
+  };
+
   async function viewTrade(alive, symbolArg) {
     await feed.ready;
     if (!alive()) return;
@@ -843,6 +832,7 @@
     if (!coin) { app.innerHTML = `<div class="view">${panel('Trade', empty('Unknown market', symbolArg + ' is not listed.') + '<div class="row" style="justify-content:center"><a class="btn" href="/markets" data-link>See all markets</a></div>')}</div>`; return; }
     recordView(coin.symbol);
     const n = esc(coin.name);
+    const maxLev = Number(coin.maxLeverage) || 1;
     let tf = store.get('lv_tf', '15m');
     if (!TIMEFRAMES.some((t) => t[0] === tf)) tf = '15m';
     app.innerHTML = `<div class="view">
@@ -864,14 +854,17 @@
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
           <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
-          <div class="kv"><span>Wallet USDC <small class="dim">(Arbitrum)</small></span><b id="o-wallet">—</b></div>
+          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small></span><b id="o-wallet">—</b></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
-          <label id="o-pricewrap" hidden>Price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
-          <label>Size (${n})<input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
-          <div class="kv"><span>Order value</span><b id="o-value">—</b></div>
-          <div class="kv"><span>Max leverage</span><b>${esc(coin.maxLeverage)}x</b></div>
+          <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
+          <label id="o-pricewrap" hidden>Limit price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
+          <label>Size (${n}) <button type="button" class="ghost small" id="o-max">Max</button><input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
+          <div class="form two"><label>Take profit at<input id="o-tp" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
+            <label>Stop loss at<input id="o-sl" inputmode="decimal" placeholder="optional" autocomplete="off"></label></div>
+          <label class="check"><input type="checkbox" id="o-reduce">Reduce only (close, never open)</label>
+          <div class="kv"><span>Position size</span><b id="o-value">—</b></div>
+          <div class="kv"><span>You put up (margin)</span><b id="o-margin">—</b></div>
           <button id="o-submit"></button>
-          <a class="btn ghost" id="o-deposit" href="https://app.hyperliquid.xyz/" target="_blank" rel="noopener noreferrer" hidden>Deposit USDC</a>
           <p class="note" id="o-note"></p>
         </section>
       </div>
@@ -880,29 +873,89 @@
     </div>`;
     paintLive();
 
-    // ---- order ticket (inputs and preview only; nothing is sent)
-    const ticket = { side: 'buy', type: 'market' };
+    // ---------------------------------------------------------- order ticket
+    const ticket = {
+      side: 'buy', type: 'market', trading: 0, wallet: 0, acct: null, approved: !!agentKey(), busy: false,
+      lev: Math.min(maxLev, Math.max(1, Number(store.get('lv_lev_' + coin.name, Math.min(maxLev, 3))) || 1)),
+    };
     const submit = $('#o-submit');
+    const val = (id) => $(id).value.trim().replace(/,/g, '');
+    const position = () => ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
+    const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? 'empty' : !ticket.approved ? 'enable' : 'trade');
+    const refPrice = () => (ticket.type === 'limit' ? Number(val('#o-price')) : coin.price);
+
     const paintTicket = () => {
-      const size = Number($('#o-size').value.replace(/,/g, ''));
-      const px = ticket.type === 'limit' ? Number($('#o-price').value.replace(/,/g, '')) : coin.price;
-      $('#o-value').textContent = size > 0 && px > 0 ? fmtUsd(size * px) : '—';
+      const size = Number(val('#o-size'));
+      const px = refPrice();
+      const value = size > 0 && px > 0 ? size * px : 0;
+      $('#o-lev').value = String(ticket.lev);
+      $('#o-levtxt').textContent = ticket.lev + 'x (max ' + maxLev + 'x)';
+      $('#o-value').textContent = value ? fmtUsd(value) : '—';
+      $('#o-margin').textContent = value ? fmtUsd(value / ticket.lev) : '—';
       $('#o-pricewrap').hidden = ticket.type !== 'limit';
       submit.className = ticket.side;
-      if (!state.token) {
-        submit.disabled = false;
-        submit.textContent = 'Connect wallet';
-        $('#o-note').textContent = 'Connect a wallet to see your balance and positions.';
-      } else {
-        submit.disabled = true;
-        submit.textContent = (ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short') + ' — not enabled';
-        $('#o-deposit').hidden = ticket.trading > 0;
-        $('#o-note').textContent = ticket.trading > 0
-          ? 'Order sending is not switched on yet, so this button is disabled. No order is placed.'
-          : 'Trading uses USDC held in your trading account, not in your wallet. Deposit on the exchange with this same wallet and the balance appears here. Order sending is not switched on yet.';
-      }
+      const m = mode();
+      const label = ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short';
+      submit.disabled = ticket.busy || m === 'empty';
+      submit.textContent = ticket.busy ? 'Working…' : m === 'connect' ? 'Connect wallet' : m === 'empty' ? 'No trading balance' : m === 'enable' ? 'Enable trading' : label;
+      $('#o-note').hidden = m === 'trade';
+      $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
+        : m === 'empty' ? 'Your trading account is empty. USDC has to be deposited into it (minimum 5 USDC) before an order can be placed; USDC that is still in your wallet cannot back a position. Deposits from this site are not available yet.'
+        : m === 'enable' ? 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.' : '';
     };
-    submit.onclick = () => { if (!state.token) openConnect(); };
+
+    async function placeOrder() {
+      const lib = tradingLib();
+      if (!lib) throw new Error('The trading module did not load. Reload the page.');
+      const isBuy = ticket.side === 'buy';
+      const reduceOnly = $('#o-reduce').checked;
+      let size, px;
+      try { size = lib.formatSize(val('#o-size'), coin.szDecimals); } catch { throw new Error('Enter a size. The smallest step for ' + coin.name + ' is ' + (1 / 10 ** coin.szDecimals)); }
+      const ref = refPrice();
+      if (!(ref > 0)) throw new Error('Enter a limit price.');
+      try {
+        px = ticket.type === 'limit' ? lib.formatPrice(val('#o-price'), coin.szDecimals) : lib.formatPrice(String(ref * (isBuy ? 1.05 : 0.95)), coin.szDecimals);
+      } catch { throw new Error('That price is not valid for this market.'); }
+      const value = Number(size) * ref;
+      if (!reduceOnly && value < 10) throw new Error('The minimum order is $10 of position size. Increase the size or the leverage.');
+      if (!reduceOnly && value / ticket.lev > ticket.trading) throw new Error('Not enough balance: this order needs ' + fmtUsd(value / ticket.lev) + ' and you have ' + fmtUsd(ticket.trading) + '.');
+      const orders = [{ a: coin.idx, b: isBuy, p: px, s: size, r: reduceOnly, t: { limit: { tif: ticket.type === 'limit' ? 'Gtc' : 'Ioc' } } }];
+      const lines = [`${isBuy ? 'Buy / Long' : 'Sell / Short'} ${size} ${coin.name}`,
+        ticket.type === 'limit' ? `Limit price ${px}` : `Market order (fills near ${fmtPx(coin.price)}, worst accepted price ${px})`,
+        `Position size ${fmtUsd(value)} at ${ticket.lev}x leverage · margin ${fmtUsd(value / ticket.lev)}`];
+      for (const [id, kind, word] of [['#o-tp', 'tp', 'Take profit'], ['#o-sl', 'sl', 'Stop loss']]) {
+        if (!val(id)) continue;
+        let trig;
+        try { trig = lib.formatPrice(val(id), coin.szDecimals); } catch { throw new Error(word + ' price is not valid.'); }
+        const above = Number(trig) > ref;
+        if ((kind === 'tp') === (isBuy ? !above : above)) throw new Error(`${word} must be ${(kind === 'tp') === isBuy ? 'above' : 'below'} the entry price for a ${isBuy ? 'long' : 'short'}.`);
+        orders.push({ a: coin.idx, b: !isBuy, p: trig, s: size, r: true, t: { trigger: { isMarket: true, triggerPx: trig, tpsl: kind } } });
+        lines.push(`${word} at ${trig}`);
+      }
+      const ok = await new Promise((resolve) => {
+        const dlg = modal(`<h2>Confirm order</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}
+          <p class="note warn">This places a real order with real funds. Leveraged positions can be liquidated.</p>
+          <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" id="c-no">Cancel</button><button id="c-yes" class="${ticket.side}">Confirm</button></div>`);
+        $('#c-no', dlg).onclick = () => { closeModal(); resolve(false); };
+        $('#c-yes', dlg).onclick = () => { closeModal(); resolve(true); };
+      });
+      if (!ok) return null;
+      if (!reduceOnly) await lib.updateLeverage(agentKey(), coin.idx, ticket.lev);
+      return orderOutcome(await lib.order(agentKey(), { orders, grouping: orders.length > 1 ? 'normalTpsl' : 'na' }));
+    }
+
+    const run = async (fn) => {
+      ticket.busy = true; paintTicket();
+      try { const msg = await fn(); if (msg) toast(msg); } catch (err) { toast(tradeError(err), true); ticket.approved = !!agentKey(); }
+      ticket.busy = false; paintTicket();
+      setTimeout(refreshAcct, 1200);
+    };
+    submit.onclick = () => {
+      const m = mode();
+      if (m === 'connect') openConnect();
+      else if (m === 'enable') run(async () => { await enableTrading(); ticket.approved = true; return 'Trading enabled'; });
+      else if (m === 'trade') run(placeOrder);
+    };
     $$('[data-side]').forEach((b) => { b.onclick = () => { ticket.side = b.dataset.side; $$('[data-side]').forEach((x) => x.classList.toggle('on', x === b)); paintTicket(); }; });
     $$('[data-ot]').forEach((b) => {
       b.onclick = () => {
@@ -912,10 +965,17 @@
         paintTicket();
       };
     });
+    $('#o-lev').oninput = (e) => { ticket.lev = Math.min(maxLev, Math.max(1, Number(e.target.value) || 1)); store.set('lv_lev_' + coin.name, ticket.lev); paintTicket(); };
+    $('#o-max').onclick = () => {
+      const px = refPrice();
+      const lib = tradingLib();
+      if (!(px > 0) || !(ticket.trading > 0) || !lib) return;
+      try { $('#o-size').value = lib.formatSize(String((ticket.trading * ticket.lev * 0.95) / px), coin.szDecimals); } catch { $('#o-size').value = ''; }
+      paintTicket();
+    };
     $('#o-size').oninput = paintTicket;
     $('#o-price').oninput = paintTicket;
     paintTicket();
-    state.timer = setInterval(() => { if (ticket.type === 'market') paintTicket(); }, 1000);
 
     mountBook(coin, (px) => {
       $('[data-ot="limit"]').click();
@@ -923,28 +983,62 @@
       paintTicket();
     });
 
-    // ---- account strip
-    if (state.token) {
-      let tab = 'pos';
-      let acct = null;
-      const paintAcct = () => {
-        if (!acct || !alive()) return;
-        $('#acctbody').innerHTML = tab === 'pos' ? positionsTable(acct) : tab === 'ord' ? ordersTable(acct) : fillsTable(acct);
-        $('#o-avail').textContent = usd(acct.perp.withdrawable);
-        const pos = (acct.perp.assetPositions || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
-        $('#o-pos').textContent = pos ? `${pos.szi} ${coin.name}` : `0 ${coin.name}`;
-        paintLive();
-      };
-      $$('[data-at]').forEach((b) => { b.onclick = () => { tab = b.dataset.at; $$('[data-at]').forEach((x) => x.classList.toggle('on', x === b)); paintAcct(); }; });
-      loadWallet(state.address).then((w) => {
+    // -------------------------------------------------------- account strip
+    let tab = 'pos';
+    const paintAcct = () => {
+      const acct = ticket.acct;
+      if (!acct || !alive()) return;
+      if (!$('#acctbody').contains(document.activeElement)) {
+        $('#acctbody').innerHTML = tab === 'pos' ? positionsTable(acct, ticket.approved) : tab === 'ord' ? ordersTable(acct, ticket.approved) : fillsTable(acct);
+      }
+      $('#o-avail').textContent = usd(acct.perp.withdrawable);
+      const pos = position();
+      $('#o-pos').textContent = pos ? `${pos.szi} ${coin.name}` : `0 ${coin.name}`;
+      paintLive();
+    };
+    async function refreshAcct() {
+      if (!state.token || !alive()) return;
+      try {
+        const a = await loadAccount(state.address);
         if (!alive()) return;
-        $('#o-wallet').textContent = '$' + num(w.usdc, 2);
-        ticket.wallet = Number(w.usdc);
-        ticket.walletOnly = ticket.wallet > 0 && !(ticket.trading > 0);
-        paintTicket();
-      }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
-      loadAccount(state.address).then((a) => { acct = a; ticket.trading = Number(a.perp.withdrawable) || 0; ticket.walletOnly = ticket.wallet > 0 && !(ticket.trading > 0); paintAcct(); paintTicket(); }).catch(() => { if (alive()) $('#acctbody').innerHTML = empty('Account unavailable', 'Your account could not be loaded right now.'); });
+        ticket.acct = a;
+        ticket.trading = Number(a.perp.withdrawable) || 0;
+        paintAcct(); paintTicket();
+      } catch { if (alive() && !ticket.acct) $('#acctbody').innerHTML = empty('Account unavailable', 'Your account could not be loaded right now.'); }
     }
+    $$('[data-at]').forEach((b) => { b.onclick = () => { tab = b.dataset.at; $$('[data-at]').forEach((x) => x.classList.toggle('on', x === b)); paintAcct(); }; });
+    $('#acctbody').onclick = (e) => {
+      const lib = tradingLib();
+      const cancel = e.target.closest('[data-cancelo]');
+      const close = e.target.closest('[data-closep]');
+      if (!lib || !agentKey()) return;
+      if (cancel) {
+        const c = feed.map.get(cancel.dataset.coin);
+        if (c) run(async () => { const r = await lib.cancel(agentKey(), c.idx, Number(cancel.dataset.cancelo)); const st = r && r.response && r.response.data && r.response.data.statuses && r.response.data.statuses[0]; if (st && st.error) throw new Error(st.error); return 'Order cancelled'; });
+      } else if (close) {
+        const c = feed.map.get(close.dataset.closep);
+        const p = ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((x) => x && x.coin === close.dataset.closep);
+        if (!c || !p) return;
+        const buy = Number(p.szi) < 0;
+        const size = String(p.szi).replace('-', '');
+        const dlg = modal(`<h2>Close position</h2><p>${buy ? 'Buy' : 'Sell'} ${esc(size)} ${esc(c.name)} at market to close your ${buy ? 'short' : 'long'}.</p>
+          <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="c-yes">Close position</button></div>`);
+        $('#c-yes', dlg).onclick = () => {
+          closeModal();
+          run(async () => orderOutcome(await lib.order(agentKey(), { orders: [{ a: c.idx, b: buy, p: lib.formatPrice(String(c.price * (buy ? 1.05 : 0.95)), c.szDecimals), s: size, r: true, t: { limit: { tif: 'Ioc' } } }], grouping: 'na' })));
+        };
+      }
+    };
+    if (state.token) {
+      loadWallet(state.address).then((w) => { if (alive()) { $('#o-wallet').textContent = '$' + num(w.usdc, 2); ticket.wallet = Number(w.usdc); } }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
+      refreshAcct();
+      if (agentKey()) agentStillApproved().then((ok) => { if (alive() && !ok) { ticket.approved = false; paintTicket(); } });
+    }
+    let ticks = 0;
+    state.timer = setInterval(() => {
+      if (ticket.type === 'market' && !ticket.busy) paintTicket();
+      if (++ticks % 6 === 0) refreshAcct();
+    }, 1000);
 
     $('#mkt').onchange = (e) => go('/trade/' + e.target.value);
     $$('[data-tf]').forEach((b) => {
@@ -965,24 +1059,23 @@
       return;
     }
     await feed.ready;
-    const { markets } = await api('GET', '/v1/markets');
     let acct;
     let wallet = null;
-    loadWallet(state.address).then((w) => { wallet = w; if (alive() && acct) paint(); }).catch(() => { wallet = false; if (alive() && acct) paint(); });
+    let ready = false;
+    loadWallet(state.address).then((w) => { wallet = w; }, () => { wallet = false; }).then(() => { if (alive() && ready) paint(); });
     try {
       acct = await loadAccount(state.address);
     } catch {
       if (alive()) app.innerHTML = `<div class="view">${headHtml()}${panel('Your account', empty('Account unavailable', 'Your trading account could not be loaded right now. Reload to try again.'))}</div>`;
       return;
     }
-    const trigHtml = await triggersPanel(markets, markets[0] && markets[0].symbol);
     if (!alive()) return;
     function paint() {
       const ms = acct.perp.marginSummary || {};
       const walletHtml = wallet === null ? '<div class="loading">Loading wallet</div>'
         : wallet === false ? empty('Wallet balance unavailable', 'The Arbitrum network could not be reached right now.')
         : `<div class="stats">${stat('USDC', '$' + num(wallet.usdc, 2))}${stat('ETH (for network fees)', num(wallet.eth, 5))}</div>
-           <p class="note">This is what your wallet holds on Arbitrum One. To trade with it, USDC has to be deposited into your trading account. Deposits from LEVERINK are not switched on yet.${Number(wallet.usdc) === 0 ? ' If your wallet app shows USDC but this says $0.00, that USDC is on a different network.' : ''}</p>`;
+           <p class="note">What your wallet holds on Arbitrum One. Wallet funds are separate from your trading account below.${Number(wallet.usdc) === 0 ? ' If your wallet app shows USDC but this says $0.00, that USDC is on a different network.' : ''}</p>`;
       const balances = (acct.spot.balances || []).filter((b) => Number(b.total) !== 0);
       const hasAny = Number(ms.accountValue) > 0 || balances.length || acct.orders.length || acct.fills.length;
       app.innerHTML = `<div class="view">
@@ -994,16 +1087,13 @@
         ${panel('Open positions', positionsTable(acct))}
         ${panel('Open orders', ordersTable(acct))}
         ${panel('Trade history', fillsTable(acct))}
-        ${trigHtml}
       </div>`;
       paintLive();
-      bindTriggers();
-      $$('[data-connect]', app).forEach((b) => { b.onclick = openConnect; });
     }
+    ready = true;
     paint();
     // Refresh quietly; skip while the user is typing in a form on this page.
     state.timer = setInterval(async () => {
-      if (app.contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName)) return;
       try { const next = await loadAccount(state.address); if (alive()) { acct = next; paint(); } } catch { /* keep last */ }
     }, 15000);
   }
@@ -1176,8 +1266,13 @@
       <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
       <li>Click a price in the order book to copy it into the order ticket.</li>
       <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
-    ['trading', 'Trading', `<p><b>Sending orders is not switched on yet.</b> The order ticket on each market page lets you set a side, order type, price and size and see the order value, but the submit button is disabled and nothing is placed.</p>
-      <p>Nothing on this site simulates trading. Balances, positions, orders and fills are shown only when they are real.</p>`],
+    ['trading', 'Trading', `<ol><li><b>Fund your trading account.</b> Trading uses USDC held in your trading account, with a 5 USDC minimum deposit. USDC that is still in your wallet cannot back a position.</li>
+      <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
+      <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
+      <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
+      <li>The smallest order is $10 of position size.</li>
+      <li>Positions, open orders and trade history appear under the chart. Use Close and Cancel there.</li>
+      <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
       <li>It also shows the USDC and ETH your wallet holds on Arbitrum One. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
       <li>Tokens on other networks are not shown.</li></ul>`],
@@ -1194,9 +1289,7 @@
     ['referrals', 'Referrals', `<ul><li>Each account has one referral code and link, found under <a href="/rewards" data-link>Rewards</a>.</li>
       <li>A referrer can be set once and cannot be changed. Only trades made afterwards count.</li>
       <li><b>Fee rebates are not active.</b> No reward rate has been set and nothing is payable until a fee-sharing mechanism is live.</li></ul>`],
-    ['risk', 'Stop-loss and take-profit', `<ul><li>Stop-loss and take-profit settings can be saved under Portfolio.</li>
-      <li>They only execute when the status reads <span class="tag ok">Armed</span>. A <span class="tag warn">Not armed</span> trigger does not protect a position.</li></ul>`],
-    ['faq', 'FAQ', `<p><b>Why is the leaderboard empty?</b><br>It only counts real trades made on LEVERINK, and trading is not switched on yet.</p>
+    ['faq', 'FAQ', `<p><b>Why is the leaderboard empty?</b><br>It only counts trades that have been indexed for LEVERINK, and that indexing is not running yet.</p>
       <p><b>Are the prices real?</b><br>Yes. They are live prices from an external exchange market-data feed. LEVERINK does not generate or adjust them.</p>
       <p><b>Does connecting my wallet cost anything?</b><br>No. You sign a message; no transaction is sent.</p>
       <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
@@ -1213,7 +1306,8 @@
         <section><h2>4. Market data</h2><p>Prices, charts, order books and trade lists come from third-party market data. They are provided as-is, may be delayed, interrupted or wrong, and are not offers to buy or sell.</p></section>
         <section><h2>5. Your wallet and account</h2><ul><li>You sign in by signing a message with your wallet. You are solely responsible for your wallet, keys and devices.</li>
           <li>LEVERINK will never ask for your private key or seed phrase.</li>
-          <li>Trading balances shown here are held by the exchange your wallet deposited to, under that exchange's own terms, not by LEVERINK.</li>
+          <li>Orders placed here are sent to and executed on the Hyperliquid exchange, which holds trading balances under its own terms. LEVERINK does not hold them and cannot reverse an order.</li>
+          <li>Enabling trading stores a trading key in your browser. It can place and cancel orders but cannot withdraw funds. Anyone with access to your browser profile could use it, so use Disconnect on shared devices.</li>
           <li>Usernames and avatars must not impersonate others or be unlawful or abusive. We may remove them.</li></ul></section>
         <section><h2>6. Leaderboards and profiles</h2><p>Trading statistics linked to a wallet address may be shown publicly. You can hide your profile from <b>Edit profile</b>.</p></section>
         <section><h2>7. Referrals</h2><p>Referral links are tracked, but no reward is promised. Fee rebates are not active and nothing is payable unless and until a program is announced.</p></section>
