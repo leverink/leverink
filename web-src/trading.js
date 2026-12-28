@@ -30,6 +30,12 @@ window.LVTrade = {
     const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
     return new ExchangeClient({ transport, wallet }).withdraw3({ destination: userAddress, amount });
   },
+  // The site's own fee: the account owner approves a maximum rate once, with
+  // their own wallet. `maxFeeRate` is a percentage string such as "0.03%".
+  approveBuilderFee(provider, userAddress, builder, maxFeeRate) {
+    const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
+    return new ExchangeClient({ transport, wallet }).approveBuilderFee({ builder, maxFeeRate });
+  },
   order: (privateKey, params) => agent(privateKey).order(params),
   cancel: (privateKey, asset, oid) => agent(privateKey).cancel({ cancels: [{ a: asset, o: oid }] }),
   updateLeverage: (privateKey, asset, leverage) => agent(privateKey).updateLeverage({ asset, isCross: true, leverage }),

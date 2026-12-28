@@ -971,6 +971,36 @@
   const agentKey = () => (state.address ? store.get(agentStoreKey(), null) : null);
   const tradingLib = () => window.LVTrade || null;
 
+  // ---- site fee. LEVERINK adds its own fee to each order through the
+  // exchange's builder-fee system. The exchange only pays it while the fee
+  // wallet holds at least 100 USDC in its trading account; until then orders
+  // are sent without it, so trading never breaks.
+  const BUILDER = {
+    address: '0xc6569718f96fe08bc6c88841c9682af8debd392e',
+    fee: 30, // in tenths of a basis point: 30 = 0.03% of the order's value (the exchange's cap is 100 = 0.1%)
+  };
+  const builderRate = () => (BUILDER.fee / 1000).toFixed(3).replace(/0+$/, '').replace(/\.$/, '') + '%';
+  const builder = { user: null, active: false, approved: false };
+  async function loadBuilder() {
+    const user = state.address;
+    if (!user) return;
+    try {
+      const [acct, max] = await Promise.all([
+        feedPost({ type: 'clearinghouseState', user: BUILDER.address }),
+        feedPost({ type: 'maxBuilderFee', user, builder: BUILDER.address }),
+      ]);
+      const active = Number(acct && acct.marginSummary && acct.marginSummary.accountValue) >= 100;
+      Object.assign(builder, { user, active, approved: Number(max) >= BUILDER.fee });
+    } catch { Object.assign(builder, { user, active: false, approved: false }); } // cannot check: send orders without the fee
+  }
+  const feeLive = () => builder.user === state.address && builder.active;
+  const feeNeedsApproval = () => feeLive() && !builder.approved;
+  // Every order goes through here so the fee is attached the same way everywhere.
+  function sendOrder(lib, params) {
+    const withFee = feeLive() && builder.approved ? { ...params, builder: { b: BUILDER.address, f: BUILDER.fee } } : params;
+    return lib.order(agentKey(), withFee);
+  }
+
   async function agentStillApproved() {
     const key = agentKey();
     if (!key || !tradingLib()) return false;
@@ -981,7 +1011,7 @@
     } catch { return true; } // cannot check right now: let the exchange decide on the next order
   }
 
-  async function enableTrading() {
+  async function enableTrading(needKey = true) {
     const lib = tradingLib();
     const provider = currentProvider();
     if (!lib) throw new Error('The trading module did not load. Reload the page.');
@@ -989,9 +1019,15 @@
     const accounts = await provider.request({ method: 'eth_requestAccounts' });
     if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
     await switchToArbitrum(provider);
-    const agent = lib.newAgent();
-    await lib.approveAgent(provider, state.address, agent.address);
-    store.set(agentStoreKey(), agent.privateKey);
+    if (needKey) {
+      const agent = lib.newAgent();
+      await lib.approveAgent(provider, state.address, agent.address);
+      store.set(agentStoreKey(), agent.privateKey);
+    }
+    if (feeNeedsApproval()) {
+      await lib.approveBuilderFee(provider, state.address, BUILDER.address, builderRate());
+      builder.approved = true;
+    }
   }
 
   // Reads the first order status the exchange returned; throws on a rejection.
@@ -1069,7 +1105,7 @@
     const val = (id) => $(id).value.trim().replace(/,/g, '');
     const position = () => ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
     const canDeposit = () => ticket.wallet >= INK.minDeposit;
-    const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? (canDeposit() ? 'deposit' : 'empty') : !ticket.approved ? 'enable' : 'trade');
+    const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? (canDeposit() ? 'deposit' : 'empty') : !ticket.approved || feeNeedsApproval() ? 'enable' : 'trade');
     const refPrice = () => (ticket.type === 'limit' ? Number(val('#o-price')) : coin.price);
 
     const paintTicket = () => {
@@ -1091,7 +1127,7 @@
       $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
         : m === 'empty' ? `Your trading account is empty. Add at least ${INK.minDeposit} USDC on Ink to your wallet, then press Deposit.`
         : m === 'deposit' ? 'Move your wallet USDC into your trading account with one confirmation, then trade.'
-        : m === 'enable' ? 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.' : '';
+        : m === 'enable' ? (feeNeedsApproval() ? (ticket.approved ? `One free wallet signature approves the LEVERINK fee of ${builderRate()} of each order's value.` : `Two free wallet signatures: one lets this browser place orders for you (it cannot withdraw your funds), one approves the LEVERINK fee of ${builderRate()} of each order's value.`) : 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.') : '';
     };
 
     async function placeOrder() {
@@ -1124,6 +1160,7 @@
       }
       const ok = await new Promise((resolve) => {
         const dlg = modal(`<h2>Confirm order</h2>${lines.map((l) => `<p>${esc(l)}</p>`).join('')}
+          ${feeLive() ? `<p>LEVERINK fee ${builderRate()} of the position size, about ${fmtUsd(value * BUILDER.fee / 100000)}. The exchange's own trading fee is charged as well.</p>` : ''}
           <p class="note warn">This places a real order with real funds. Leveraged positions can be liquidated.</p>
           <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" id="c-no">Cancel</button><button id="c-yes" class="${ticket.side}">Confirm</button></div>`);
         $('#c-no', dlg).onclick = () => { closeModal(); resolve(false); };
@@ -1131,7 +1168,7 @@
       });
       if (!ok) return null;
       if (!reduceOnly) await lib.updateLeverage(agentKey(), coin.idx, ticket.lev);
-      return orderOutcome(await lib.order(agentKey(), { orders, grouping: orders.length > 1 ? 'normalTpsl' : 'na' }));
+      return orderOutcome(await sendOrder(lib, { orders, grouping: orders.length > 1 ? 'normalTpsl' : 'na' }));
     }
 
     const run = async (fn) => {
@@ -1144,7 +1181,7 @@
       const m = mode();
       if (m === 'connect') openConnect();
       else if (m === 'deposit') openDeposit(ticket.walletText, refreshWallet);
-      else if (m === 'enable') run(async () => { await enableTrading(); ticket.approved = true; return 'Trading enabled'; });
+      else if (m === 'enable') run(async () => { await enableTrading(!ticket.approved); ticket.approved = true; return 'Trading enabled'; });
       else if (m === 'trade') run(placeOrder);
     };
     $$('[data-side]').forEach((b) => { b.onclick = () => { ticket.side = b.dataset.side; $$('[data-side]').forEach((x) => x.classList.toggle('on', x === b)); paintTicket(); }; });
@@ -1243,7 +1280,7 @@
               try { size = lib.formatSize(sizeText, c.szDecimals); } catch { throw new Error('Enter a size to close.'); }
               if (Number(size) > Number(full)) size = full;
               const px = pxText ? lib.formatPrice(pxText, c.szDecimals) : lib.formatPrice(String(c.price * (long ? 0.95 : 1.05)), c.szDecimals);
-              return orderOutcome(await lib.order(agentKey(), { orders: [{ a: c.idx, b: !long, p: px, s: size, r: true, t: { limit: { tif: pxText ? 'Gtc' : 'Ioc' } } }], grouping: 'na' }));
+              return orderOutcome(await sendOrder(lib, { orders: [{ a: c.idx, b: !long, p: px, s: size, r: true, t: { limit: { tif: pxText ? 'Gtc' : 'Ioc' } } }], grouping: 'na' }));
             });
           };
         } else {
@@ -1271,7 +1308,7 @@
               }
               for (const o of existing) await lib.cancel(agentKey(), c.idx, Number(o.oid)); // replace the old levels
               if (!orders.length) return 'Take profit and stop loss removed';
-              orderOutcome(await lib.order(agentKey(), { orders, grouping: 'positionTpsl' }));
+              orderOutcome(await sendOrder(lib, { orders, grouping: 'positionTpsl' }));
               return 'Take profit / stop loss saved';
             });
           };
@@ -1292,6 +1329,7 @@
     if (state.token) {
       refreshWallet();
       refreshAcct();
+      loadBuilder().then(() => { if (alive()) paintTicket(); });
       if (agentKey()) agentStillApproved().then((ok) => { if (alive() && !ok) { ticket.approved = false; paintTicket(); } });
     }
     let ticks = 0;
@@ -1540,6 +1578,7 @@
       <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
     ['trading', 'Trading', `<ol><li><b>Deposit.</b> Press Deposit on the Trade page to move USDC from your wallet on Ink into your trading account. The minimum is 5 USDC, you need a little ETH on Ink for the network fee, and a small bridge fee is deducted from the amount. The first time, your wallet asks for an approval and then the deposit. It usually arrives within a few minutes.</li>
       <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
+      <li><b>Fees.</b> The exchange charges its own trading fee on every fill. LEVERINK adds a fee of ${builderRate()} of each order's value, which you approve once with your wallet and which is shown before you confirm an order. The LEVERINK fee applies only while it is active on the exchange.</li>
       <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
       <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
@@ -1574,6 +1613,7 @@
         <section><h2>3. Risk</h2><ul><li>Crypto prices are volatile. Trading with leverage can lose your entire position quickly.</li>
           <li>Nothing on this site is financial, investment, legal or tax advice, or a recommendation to trade.</li></ul></section>
         <section><h2>4. Market data</h2><p>Prices, charts, order books and trade lists come from third-party market data. They are provided as-is, may be delayed, interrupted or wrong, and are not offers to buy or sell.</p></section>
+        <section><h2>Fees</h2><p>Each order placed through LEVERINK may carry a LEVERINK fee of ${builderRate()} of the order's value, in addition to the exchange's own fees. You approve the maximum rate with your wallet before it can be charged, and you can revoke that approval at any time.</p></section>
         <section><h2>5. Your wallet and account</h2><ul><li>You sign in by signing a message with your wallet. You are solely responsible for your wallet, keys and devices.</li>
           <li>LEVERINK will never ask for your private key or seed phrase.</li>
           <li>Orders placed here are sent to and executed on the Hyperliquid exchange, which holds trading balances under its own terms. LEVERINK does not hold them and cannot reverse an order.</li>
