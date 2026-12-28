@@ -1083,8 +1083,8 @@
           <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
           <label id="o-pricewrap" hidden>Limit price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
           <label>Size (${n}) <button type="button" class="ghost small" id="o-max">Max</button><button type="button" class="ghost small" id="o-min">Min</button><input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
-          <div class="form two"><label>Take profit at<input id="o-tp" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
-            <label>Stop loss at<input id="o-sl" inputmode="decimal" placeholder="optional" autocomplete="off"></label></div>
+          <div class="form two"><label>Take profit at<input id="o-tp" inputmode="decimal" placeholder="price" autocomplete="off"></label>
+            <label>Stop loss at<input id="o-sl" inputmode="decimal" placeholder="price" autocomplete="off"></label></div>
           <label class="check"><input type="checkbox" id="o-reduce">Reduce only (close, never open)</label>
           <div class="kv"><span>Position size</span><b id="o-value">—</b></div>
           <div class="kv"><span>You put up (margin)</span><b id="o-margin">—</b></div>
