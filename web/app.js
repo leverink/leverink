@@ -311,6 +311,7 @@
   let chartCtl = null;
   function destroyChart() { if (chartCtl) { chartCtl.dispose(); chartCtl = null; } }
 
+  const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
   async function mountChart(el, coin, tf, alive) {
     destroyChart();
     if (!window.LightweightCharts) { el.innerHTML = '<div class="empty"><b>Chart unavailable</b>The chart library did not load.</div>'; return; }
@@ -329,15 +330,15 @@
     const dp = pxDp(coin.price);
     const chart = window.LightweightCharts.createChart(el, {
       autoSize: true,
-      layout: { background: { color: '#0a0613' }, textColor: '#9a8cc2', fontFamily: 'VT323, "Courier New", monospace', fontSize: 16 },
-      grid: { vertLines: { color: 'rgba(59,29,115,0.35)' }, horzLines: { color: 'rgba(59,29,115,0.35)' } },
-      rightPriceScale: { borderColor: '#3b1d73' },
-      timeScale: { borderColor: '#3b1d73', timeVisible: true, secondsVisible: false },
+      layout: { background: { color: cssVar('--deep') }, textColor: cssVar('--dim'), fontFamily: 'VT323, "Courier New", monospace', fontSize: 16 },
+      grid: { vertLines: { color: cssVar('--row') }, horzLines: { color: cssVar('--row') } },
+      rightPriceScale: { borderColor: cssVar('--line') },
+      timeScale: { borderColor: cssVar('--line'), timeVisible: true, secondsVisible: false },
       crosshair: { mode: 0 },
     });
     const candles = chart.addCandlestickSeries({
-      upColor: '#4ade80', downColor: '#fb7185', borderUpColor: '#4ade80', borderDownColor: '#fb7185',
-      wickUpColor: '#4ade80', wickDownColor: '#fb7185',
+      upColor: cssVar('--pos'), downColor: cssVar('--neg'), borderUpColor: cssVar('--pos'), borderDownColor: cssVar('--neg'),
+      wickUpColor: cssVar('--pos'), wickDownColor: cssVar('--neg'),
       priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp },
     });
     const volume = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: '' });
@@ -1561,47 +1562,256 @@
     };
   }
 
+  // Docs: grouped pages, each with its own address (/docs/<slug>). Section
+  // headings (h2) feed the "On this page" list.
   const DOCS = [
-    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets, charts and order books, and a watchlist. A leaderboard and a rewards program are coming soon.</p>
-      <ol><li>Open <a href="/markets" data-link>Markets</a> to see live prices for the top 100 perpetual markets.</li>
-      <li>Press <b>Connect wallet</b> and sign the free message to create your account.</li>
-      <li>Star markets to build your <a href="/watchlist" data-link>Watchlist</a>, and open any market to see its chart.</li></ol>`],
-    ['wallet', 'Connecting a wallet', `<ul><li>Any EVM wallet installed in your browser works (for example MetaMask, Rabby, OKX Wallet, Phantom or Rainbow).</li>
-      <li>Signing in means signing a text message. It is free, sends no transaction and cannot move funds.</li>
-      <li>LEVERINK never sees your private key or seed phrase and will never ask for them.</li>
-      <li>When you connect, your wallet is asked to switch to the Ink network. You can decline; signing in still works.</li>
-      <li>You stay signed in on this browser for 7 days, or until you press <b>Disconnect</b>.</li></ul>`],
-    ['markets', 'Markets and charts', `<ul><li>The Markets page lists the 100 perpetual markets with the highest 24-hour volume. Prices tick live; a green or red flash marks each move.</li>
-      <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
-      <li>Click a price in the order book to copy it into the order ticket.</li>
-      <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
-    ['trading', 'Trading', `<ol><li><b>Deposit.</b> Press Deposit on the Trade page to move USDC from your wallet on Ink into your trading account. The minimum is 5 USDC, you need a little ETH on Ink for the network fee, and a small bridge fee is deducted from the amount. The first time, your wallet asks for an approval and then the deposit. It usually arrives within a few minutes.</li>
-      <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
-      <li><b>Fees.</b> The exchange charges its own trading fee on every fill. LEVERINK adds a fee of ${builderRate()} of each order's value, which you approve once with your wallet and which is shown before you confirm an order. The LEVERINK fee applies only while it is active on the exchange.</li>
-      <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
-      <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
-      <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
-      <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet. It arrives on Arbitrum One, not on Ink. You sign a message; the exchange deducts its withdrawal fee.</li>
-      <li><b>Liq. price</b> is the price at which the exchange would force-close a position. It shows <b>None</b> when your account balance is large enough to cover the whole position, which is common with small positions and low leverage. Your whole trading balance backs every position (cross margin).</li>
-      <li>A market order fills immediately at the best available price; a limit order waits until the market reaches your price.</li>
-      <li>Positions, open orders and trade history appear under the chart. On a position, <b>TP/SL</b> sets or edits its take-profit and stop-loss, and <b>Close</b> closes all or part of it at market or at a limit price. Cancel resting orders under Open orders.</li>
-      <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
-    ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
-      <li>It also shows the USDC and ETH your wallet holds on Ink. Wallet funds are separate from your trading account: USDC has to be deposited before it can be traded.</li>
-      <li>Tokens on other networks are not shown.</li></ul>`],
-    ['leaderboard', 'Leaderboard', `<p>The leaderboard is coming soon. It will rank traders only from real, verified LEVERINK trades, and it will stay empty until those exist.</p>`],
-    ['profiles', 'Trader profiles', `<ul><li>Every wallet has a shareable page at <code>/trader/0x…</code> with verified statistics, most-traded markets, badges and history.</li>
-      <li>Usernames and avatars are chosen by the owner and marked <span class="tag mute">Self-reported</span>.</li>
-      <li>Use <b>Edit profile</b> to hide your profile. Hidden traders keep their rank but show no address or name.</li></ul>`],
-    ['watchlist', 'Watchlist', `<ul><li>Press ★ on any market to track it.</li>
-      <li>Signed in, your list is saved to your account. Signed out, it is kept in this browser and merged when you connect.</li>
-      <li>Markets you open are listed under Recently viewed.</li></ul>`],
-    ['referrals', 'Referrals', `<p>Referral links and rewards are coming soon. No reward is promised or payable until a program is announced.</p>`],
-    ['faq', 'FAQ', `<p><b>Where are the leaderboard and rewards?</b><br>Coming soon. We will not show rankings or rewards until they are backed by real data.</p>
-      <p><b>Are the prices real?</b><br>Yes. They are live prices from an external exchange market-data feed. LEVERINK does not generate or adjust them.</p>
-      <p><b>Does connecting my wallet cost anything?</b><br>No. You sign a message; no transaction is sent.</p>
-      <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
+    ['LEVERINK', [
+      ['about', 'About LEVERINK', 'LEVERINK is a perpetual futures trading site with one rule: nothing on it is fake.', `
+        <section><h2>What is LEVERINK?</h2>
+          <p>LEVERINK lets you trade perpetual futures on the 100 most active crypto markets from one screen: a live chart, a live order book and an order ticket, with your positions underneath.</p>
+          <p>You bring your own wallet. You deposit USDC from the Ink network, trade with leverage, and withdraw back to your own wallet. LEVERINK never holds your funds.</p></section>
+        <section><h2>The rule</h2>
+          <p>Every number on the site is real. Prices, order books and trades come from a live exchange feed. Your balance, positions and history are read from your real trading account. If something is not real yet, it is not shown: that is why the leaderboard and rewards pages say coming soon.</p></section>
+        <section><h2>How it works</h2>
+          <ul><li><b>Markets and prices</b> are streamed live to your browser.</li>
+          <li><b>Orders</b> you place are real orders, sent to and matched on an exchange order book against other traders.</li>
+          <li><b>Funds</b> move between your wallet and your trading account. They never pass through a LEVERINK wallet.</li>
+          <li><b>Your account</b> on LEVERINK (username, watchlist) is tied to your wallet address and stored by the LEVERINK server.</li></ul>
+          <p>See <a href="/docs/custody" data-link>Security and custody</a> for who holds what, and <a href="/docs/architecture" data-link>Technical overview</a> for how the site is built.</p></section>
+        <section><h2>What you can do today</h2>
+          <ul><li>Watch live prices and charts for the top 100 perpetual markets.</li>
+          <li>Go long or short with adjustable leverage, at market or with a limit price.</li>
+          <li>Attach a take profit and a stop loss, and edit them on an open position.</li>
+          <li>Close all or part of a position.</li>
+          <li>Deposit and withdraw USDC without leaving the site.</li>
+          <li>Keep a watchlist of markets.</li></ul></section>`],
+      ['start', 'Getting started', 'From a fresh wallet to your first trade in five steps.', `
+        <section><h2>What you need</h2>
+          <ul><li>An EVM wallet in your browser, such as MetaMask, Rabby, OKX Wallet, Phantom or Rainbow.</li>
+          <li>At least 5 USDC on the Ink network.</li>
+          <li>A little ETH on Ink to pay the network fee for the deposit.</li></ul></section>
+        <section><h2>Step by step</h2>
+          <ol><li><b>Connect.</b> Press <b>Connect wallet</b>, accept the Terms of Use, choose your wallet and sign the free message.</li>
+          <li><b>Deposit.</b> On the <a href="/trade" data-link>Trade</a> page press <b>Deposit</b>, enter an amount and confirm in your wallet. See <a href="/docs/deposits" data-link>Deposits</a>.</li>
+          <li><b>Enable trading.</b> Press <b>Enable trading</b> once and sign. See <a href="/docs/enable-trading" data-link>Enabling trading</a>.</li>
+          <li><b>Trade.</b> Pick a market, choose a side, set leverage and size, and confirm. See <a href="/docs/orders" data-link>Placing orders</a>.</li>
+          <li><b>Withdraw.</b> Press <b>Withdraw</b> whenever you want your USDC back in your wallet. See <a href="/docs/withdrawals" data-link>Withdrawals</a>.</li></ol></section>
+        <section><h2>Before you trade</h2>
+          <p>Leverage multiplies losses as well as gains. Start with a small position and read <a href="/docs/risks" data-link>Risks</a> first.</p></section>`],
+      ['wallet', 'Connecting a wallet', 'Signing in is a free signature. No password, no email.', `
+        <section><h2>Supported wallets</h2>
+          <p>Any EVM wallet installed in your browser works. LEVERINK lists the wallets it detects when you press Connect wallet. WalletConnect is not used.</p></section>
+        <section><h2>What signing in does</h2>
+          <ul><li>You sign a short text message. It is free, sends no transaction and cannot move funds.</li>
+          <li>The signature proves you own the address. That address becomes your LEVERINK account.</li>
+          <li>You stay signed in on that browser for 7 days, or until you press <b>Disconnect</b>. Refreshing the page does not sign you out.</li></ul></section>
+        <section><h2>Networks</h2>
+          <p>When you connect, your wallet is asked to switch to <b>Ink</b>, because that is where LEVERINK reads your USDC balance and where deposits start. You can decline; signing in still works.</p>
+          <p>For two actions, enabling trading and withdrawing, your wallet is asked to switch to Arbitrum One to sign a free message. No funds or gas are needed there.</p></section>
+        <section><h2>What LEVERINK never asks for</h2>
+          <p>Your private key or seed phrase. Nobody from LEVERINK will ever ask for them.</p></section>`],
+    ]],
+    ['Trading', [
+      ['deposits', 'Deposits', 'Move USDC from your wallet on Ink into your trading account.', `
+        <section><h2>How to deposit</h2>
+          <ol><li>Press <b>Deposit</b> on the Trade page or in Portfolio.</li>
+          <li>Enter an amount, or press Max.</li>
+          <li>Confirm in your wallet. The first time you are asked for two confirmations: an approval for the exact amount, then the deposit.</li></ol></section>
+        <section><h2>Rules and fees</h2>
+          <table><tbody>
+          <tr><th>Asset</th><td>USDC (native) on the Ink network</td></tr>
+          <tr><th>Minimum</th><td>5 USDC</td></tr>
+          <tr><th>Network fee</th><td>A small amount of ETH on Ink</td></tr>
+          <tr><th>Bridge fee</th><td>A small amount of USDC deducted from the deposit. The deposit window shows the live quote.</td></tr>
+          <tr><th>Arrival</th><td>Usually a few minutes</td></tr></tbody></table></section>
+        <section><h2>Where the money goes</h2>
+          <p>The USDC is burned on Ink through Circle's cross-chain transfer protocol and credited to your trading account on the exchange. It does not pass through a LEVERINK wallet.</p></section>
+        <section><h2>If a deposit does not show up</h2>
+          <p>Wait a few minutes and reload. Your wallet's activity list shows whether the deposit transaction confirmed. If the approval confirmed but the deposit did not, nothing left your wallet: press Deposit again.</p></section>`],
+      ['enable-trading', 'Enabling trading', 'A one-time step that lets this browser place orders for you.', `
+        <section><h2>What it does</h2>
+          <p>Pressing <b>Enable trading</b> creates a trading key in your browser and asks your wallet to approve it. After that, placing an order does not open your wallet every time.</p></section>
+        <section><h2>What the key can and cannot do</h2>
+          <ul><li>It <b>can</b> place and cancel orders and set leverage for your account.</li>
+          <li>It <b>cannot</b> withdraw or transfer your funds. Withdrawals are always signed by your own wallet.</li>
+          <li>It is stored only in this browser. On a new browser or device you enable trading again.</li></ul></section>
+        <section><h2>The fee approval</h2>
+          <p>When the LEVERINK fee is active, enabling trading also asks you to approve the maximum fee rate. See <a href="/docs/fees" data-link>Fees</a>.</p></section>
+        <section><h2>Turning it off</h2>
+          <p>Press <b>Disconnect</b> to remove the key from this browser. Do this on shared computers.</p></section>`],
+      ['orders', 'Placing orders', 'Long or short, market or limit, with a confirmation before anything is sent.', `
+        <section><h2>The order ticket</h2>
+          <ol><li>Choose <b>Buy / Long</b> if you expect the price to rise, or <b>Sell / Short</b> if you expect it to fall.</li>
+          <li>Choose <b>Market</b> or <b>Limit</b>.</li>
+          <li>Set leverage with the slider.</li>
+          <li>Enter the size in the market's coin. <b>Min</b> fills the smallest allowed size, <b>Max</b> the largest your balance allows.</li>
+          <li>Optionally add a take profit and a stop loss.</li>
+          <li>Press the button, read the summary and press <b>Confirm</b>.</li></ol></section>
+        <section><h2>Market and limit orders</h2>
+          <ul><li>A <b>market order</b> fills immediately at the best available prices. The confirmation shows the worst price it will accept.</li>
+          <li>A <b>limit order</b> waits in the order book until the market reaches your price. It is listed under Open orders until it fills or you cancel it.</li>
+          <li>Clicking a price in the order book copies it into the ticket.</li></ul></section>
+        <section><h2>Minimum order</h2>
+          <p>The smallest order is $10 of <i>position size</i>, not $10 of your money. At 5x leverage a $10 position uses about $2 of balance.</p></section>
+        <section><h2>Reduce only</h2>
+          <p>Tick <b>Reduce only</b> when an order should only shrink or close a position and never open a new one.</p></section>`],
+      ['leverage', 'Leverage and margin', 'What the numbers on the ticket mean.', `
+        <section><h2>Position size and margin</h2>
+          <ul><li><b>Position size</b> is the full value of the trade.</li>
+          <li><b>Margin</b> is the part you put up: position size divided by leverage.</li>
+          <li>Profit and loss are calculated on the full position size. At 10x, a 1% price move is about 10% of your margin.</li></ul></section>
+        <section><h2>Choosing leverage</h2>
+          <p>Each market has its own maximum, shown next to the slider. Higher leverage needs less margin for the same position and brings the liquidation price closer.</p></section>
+        <section><h2>Cross margin</h2>
+          <p>LEVERINK uses cross margin: your whole trading balance backs all of your positions together. A loss on one position draws on the same balance as the others.</p></section>`],
+      ['tpsl', 'Take profit and stop loss', 'Exit prices the exchange watches for you.', `
+        <section><h2>What they are</h2>
+          <ul><li>A <b>take profit</b> closes the position when the price reaches a level in your favour.</li>
+          <li>A <b>stop loss</b> closes it when the price reaches a level against you.</li>
+          <li>When a level is reached, the position is closed with a market order, so the fill can differ slightly from the level.</li></ul></section>
+        <section><h2>Setting them</h2>
+          <p>Enter them on the order ticket before you open the trade, or press <b>TP/SL</b> on an open position to add, change or remove them. Clearing a box removes that level.</p></section>
+        <section><h2>Which side they must be on</h2>
+          <p>For a long, the take profit is above the price and the stop loss below. For a short it is the other way round. The site rejects levels on the wrong side.</p></section>`],
+      ['positions', 'Managing positions', 'Everything under the chart: positions, open orders and trade history.', `
+        <section><h2>Positions</h2>
+          <p>Each row shows the market, side and leverage, size, value, entry price, current price, unrealized profit or loss, liquidation price, margin and any take profit or stop loss.</p></section>
+        <section><h2>Closing</h2>
+          <p>Press <b>Close</b>, choose how much (25%, 50%, 75%, 100% or a typed size) and optionally a limit price. Leave the price blank to close at market.</p></section>
+        <section><h2>Open orders</h2>
+          <p>Limit orders that have not filled, and take profit or stop loss orders, are listed here. Press <b>Cancel</b> to remove one.</p></section>
+        <section><h2>Trade history</h2>
+          <p>Every fill on your account, with price, size, fee and realized profit or loss.</p></section>`],
+      ['liquidation', 'Liquidation', 'What happens when a position runs out of margin.', `
+        <section><h2>What liquidation is</h2>
+          <p>If losses use up the margin your account needs to keep its positions open, the exchange closes them. This is done by the exchange, not by LEVERINK, and it cannot be reversed.</p></section>
+        <section><h2>The liquidation price</h2>
+          <p>The <b>Liq. price</b> column shows the price at which that would happen for a position, given your current balance.</p></section>
+        <section><h2>Why it can say None</h2>
+          <p>With cross margin your whole balance backs the position. If the balance is large enough to cover the entire position, there is no price at which it would be liquidated, and the column shows <b>None</b>. This is common with small positions and low leverage.</p></section>
+        <section><h2>Lowering the risk</h2>
+          <ul><li>Use lower leverage.</li><li>Keep spare balance in your trading account.</li><li>Set a stop loss.</li></ul></section>`],
+      ['withdrawals', 'Withdrawals', 'Send USDC from your trading account back to your own wallet.', `
+        <section><h2>How to withdraw</h2>
+          <ol><li>Press <b>Withdraw</b> on the Trade page or in Portfolio.</li>
+          <li>Enter an amount up to your available balance.</li>
+          <li>Sign the free message in your wallet. No network fee is needed.</li></ol></section>
+        <section><h2>Rules</h2>
+          <table><tbody>
+          <tr><th>Destination</th><td>Your own wallet address only. It cannot be changed.</td></tr>
+          <tr><th>Network</th><td><b>Arbitrum One</b>, not Ink</td></tr>
+          <tr><th>Fee</th><td>About 1 USDC, deducted by the exchange</td></tr>
+          <tr><th>Arrival</th><td>Usually a few minutes</td></tr></tbody></table></section>
+        <section><h2>What you can withdraw</h2>
+          <p>Only balance that is not being used as margin. Close or reduce positions to free more.</p></section>`],
+      ['fees', 'Fees', 'Every fee you can be charged, and who charges it.', `
+        <section><h2>Trading fees</h2>
+          <ul><li>The <b>exchange</b> charges its own fee on every fill.</li>
+          <li><b>LEVERINK</b> adds a fee of ${builderRate()} of the order's value. You approve the maximum rate once with your wallet, and the amount is shown on the confirmation before each order.</li>
+          <li>The LEVERINK fee applies only while it is active on the exchange. When it is not active, orders are sent without it.</li></ul></section>
+        <section><h2>Funding</h2>
+          <p>Perpetual markets exchange a funding payment between longs and shorts every hour. Depending on the rate and your side, you pay it or receive it. The current rate is shown at the top of each market.</p></section>
+        <section><h2>Deposit and withdrawal fees</h2>
+          <ul><li>Deposits: a network fee in ETH on Ink, and a small bridge fee in USDC.</li>
+          <li>Withdrawals: about 1 USDC, deducted by the exchange.</li></ul></section>
+        <section><h2>What is free</h2>
+          <p>Connecting, signing in, enabling trading, cancelling orders and using the watchlist cost nothing.</p></section>`],
+    ]],
+    ['Platform', [
+      ['markets', 'Markets and charts', 'Live prices for the 100 most active perpetual markets.', `
+        <section><h2>The Markets page</h2>
+          <p>Markets are ranked by 24-hour volume. Each row shows the price, 24-hour change, hourly funding rate, volume and maximum leverage. A green or red flash marks each price move. Use the search box to find a market.</p></section>
+        <section><h2>Charts</h2>
+          <p>Each market has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes and volume bars. The last candle updates live. Times are shown in your local time.</p></section>
+        <section><h2>Order book and trades</h2>
+          <p>The order book shows resting buy and sell orders with their size and running total. The Trades tab lists the most recent fills in the market.</p></section>
+        <section><h2>Data status</h2>
+          <p>The line at the bottom of every page shows whether market data is live.</p></section>`],
+      ['portfolio', 'Portfolio', 'Your wallet and your trading account in one place.', `
+        <section><h2>Wallet</h2>
+          <p>The USDC and ETH your wallet holds on Ink. Tokens on other networks are not shown.</p></section>
+        <section><h2>Trading account</h2>
+          <p>Account value, balance available to trade, open positions, open orders and trade history, read live from your trading account.</p></section>
+        <section><h2>Wallet and trading balance are separate</h2>
+          <p>USDC in your wallet cannot be traded until you deposit it. USDC in your trading account is not in your wallet until you withdraw it.</p></section>`],
+      ['watchlist', 'Watchlist', 'Keep the markets you care about one click away.', `
+        <section><h2>Adding markets</h2><p>Press the star next to any market.</p></section>
+        <section><h2>Where it is saved</h2><p>Signed in, your list is saved to your account. Signed out, it is kept in this browser and merged when you connect.</p></section>
+        <section><h2>Recently viewed</h2><p>Markets you open are listed under Recently viewed.</p></section>`],
+      ['leaderboard', 'Leaderboard', 'Coming soon.', `
+        <section><h2>Status</h2><p>The leaderboard is not live yet. When it is, it will rank traders only from real, verified LEVERINK trades.</p></section>`],
+      ['rewards', 'Rewards', 'Coming soon.', `
+        <section><h2>Status</h2><p>Rewards are not live yet. No reward is promised or payable until a program is announced.</p></section>`],
+    ]],
+    ['Safety', [
+      ['custody', 'Security and custody', 'Who holds your money, and what LEVERINK can and cannot do.', `
+        <section><h2>Who holds your funds</h2>
+          <p>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</p></section>
+        <section><h2>What LEVERINK can do</h2>
+          <ul><li>Show you market data and your account.</li>
+          <li>Send the orders you confirm, using the trading key in your browser.</li></ul></section>
+        <section><h2>What LEVERINK cannot do</h2>
+          <ul><li>Withdraw or move your funds.</li>
+          <li>Reverse, cancel or refund a filled trade.</li>
+          <li>Stop a liquidation.</li>
+          <li>See your private key or seed phrase.</li></ul></section>
+        <section><h2>What LEVERINK stores</h2>
+          <p>Your wallet address and what you save: username, avatar link, profile visibility and watchlist. The trading key stays in your browser and is never sent to the LEVERINK server.</p></section>
+        <section><h2>Keeping your account safe</h2>
+          <ul><li>Check the address bar before you connect.</li>
+          <li>Press Disconnect on shared computers.</li>
+          <li>Read every wallet prompt before you sign.</li></ul></section>`],
+      ['risks', 'Risks', 'Read this before you put money in.', `
+        <section><h2>Market risk</h2><p>Crypto prices move fast. With leverage, a small move against you can take your whole margin.</p></section>
+        <section><h2>Liquidation</h2><p>The exchange closes positions that run out of margin. See <a href="/docs/liquidation" data-link>Liquidation</a>.</p></section>
+        <section><h2>Dependency on third parties</h2><p>LEVERINK relies on an external exchange, the Ink and Arbitrum networks, a cross-chain bridge and your wallet. If any of them is slow, down or changes its rules, LEVERINK is affected and cannot fix it for you.</p></section>
+        <section><h2>Software risk</h2><p>LEVERINK is new software. It can have bugs. Try small amounts first.</p></section>
+        <section><h2>Not advice</h2><p>Nothing on LEVERINK is financial advice or a recommendation to trade. You are responsible for checking that trading leveraged products is lawful where you live.</p></section>`],
+    ]],
+    ['Reference', [
+      ['architecture', 'Technical overview', 'How LEVERINK is built.', `
+        <section><h2>Two parts</h2>
+          <ul><li>A <b>server</b>, written in C++20, that handles sign-in, accounts, watchlists and the site's own data, and serves the web client.</li>
+          <li>A <b>web client</b> that runs in your browser, streams market data, reads your wallet and trading account, and signs orders.</li></ul></section>
+        <section><h2>The server</h2>
+          <ul><li>Money values use fixed-point decimals. Floating-point numbers are rejected at the API boundary.</li>
+          <li>Wallet sign-in is verified in C++ with its own Keccak-256 and secp256k1 signature recovery.</li>
+          <li>Data is stored in SQLite.</li>
+          <li>The build runs with strict compiler warnings and an automated test suite.</li></ul></section>
+        <section><h2>The web client</h2>
+          <ul><li>Plain JavaScript with no framework and no build step for the site code.</li>
+          <li>Charts are drawn with TradingView Lightweight Charts.</li>
+          <li>A strict content security policy limits which servers the page may contact.</li></ul></section>
+        <section><h2>Source code</h2>
+          <p>The code is on <a href="${LINKS.github}" target="_blank" rel="noopener noreferrer">GitHub</a>.</p></section>`],
+      ['faq', 'FAQ', 'Short answers to common questions.', `
+        <section><h2>Are the prices real?</h2><p>Yes. They are live prices from an exchange market-data feed. LEVERINK does not generate or adjust them.</p></section>
+        <section><h2>Are the trades real?</h2><p>Yes. Each order is a real order on a real order book, with real funds.</p></section>
+        <section><h2>Can I lose money?</h2><p>Yes. See <a href="/docs/risks" data-link>Risks</a>.</p></section>
+        <section><h2>Why is my liquidation price None?</h2><p>Your balance covers the whole position. See <a href="/docs/liquidation" data-link>Liquidation</a>.</p></section>
+        <section><h2>Why did my withdrawal arrive on Arbitrum?</h2><p>Withdrawals are paid out on Arbitrum One. See <a href="/docs/withdrawals" data-link>Withdrawals</a>.</p></section>
+        <section><h2>Does connecting my wallet cost anything?</h2><p>No. You sign a message; no transaction is sent.</p></section>
+        <section><h2>Where are the leaderboard and rewards?</h2><p>Coming soon.</p></section>
+        <section><h2>Where are the terms?</h2><p>See the <a href="/terms" data-link>Terms of Use</a> and <a href="/terms#privacy" data-link>Privacy</a>.</p></section>`],
+    ]],
   ];
+  const DOC_PAGES = DOCS.flatMap(([group, pages]) => pages.map(([slug, title, lead, body]) => ({ group, slug, title, lead, body })));
+
+  function viewDocs(alive, slugIn) {
+    const index = Math.max(0, DOC_PAGES.findIndex((d) => d.slug === (slugIn || 'about')));
+    const page = DOC_PAGES[index];
+    const prev = DOC_PAGES[index - 1], next = DOC_PAGES[index + 1];
+    app.innerHTML = `<div class="view"><div class="docsgrid">
+      <nav class="panel toc" aria-label="Docs pages">${DOCS.map(([group, pages]) => `<h3>${esc(group)}</h3>${pages.map(([slug, title]) => `<a href="/docs/${slug}" data-link class="${slug === page.slug ? 'on' : ''}">${esc(title)}</a>`).join('')}`).join('')}</nav>
+      <article class="panel docs"><p class="crumb">${esc(page.group)}</p><h1>${esc(page.title)}</h1><p class="lead">${esc(page.lead)}</p>${page.body}
+        <div class="docnav">${prev ? `<a href="/docs/${prev.slug}" data-link><small>Previous</small>${esc(prev.title)}</a>` : ''}${next ? `<a class="next" href="/docs/${next.slug}" data-link><small>Next</small>${esc(next.title)}</a>` : ''}</div></article>
+      <aside class="onpage" aria-label="On this page"><h3>ON THIS PAGE</h3><div id="onpage"></div></aside></div></div>`;
+    const heads = $$('.docs section > h2');
+    heads.forEach((h, i) => { h.parentElement.id = 'sec-' + i; });
+    $('#onpage').innerHTML = heads.map((h, i) => `<a href="#sec-${i}" data-sec="${i}">${esc(h.textContent)}</a>`).join('');
+    $$('[data-sec]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); $('#sec-' + a.dataset.sec).scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+    window.scrollTo(0, 0);
+  }
 
   function viewTerms() {
     app.innerHTML = `<div class="view"><div class="head"><div><h1>Terms of Use</h1><p>Last updated 28 December 2026.</p></div></div>
@@ -1631,17 +1841,6 @@
     if (location.hash === '#privacy') { const el = $('#doc-privacy'); if (el) el.scrollIntoView(); }
   }
 
-  function viewDocs() {
-    app.innerHTML = `<div class="view"><div class="head"><div><h1>Docs</h1><p>How LEVERINK works.</p></div></div>
-      <div class="docsgrid">
-        <nav class="panel toc" aria-label="Docs sections">${DOCS.map(([id, title]) => `<a href="#${id}" data-toc="${id}">${esc(title)}</a>`).join('')}</nav>
-        <div class="panel docs">${DOCS.map(([id, title, body]) => `<section id="doc-${id}"><h2>${esc(title)}</h2>${body}</section>`).join('')}</div>
-      </div></div>`;
-    const jump = (id) => { const el = $('#doc-' + id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
-    $$('[data-toc]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); history.replaceState({}, '', '/docs#' + a.dataset.toc); jump(a.dataset.toc); }; });
-    if (location.hash) jump(location.hash.slice(1));
-  }
-
   // ---------------------------------------------------------------- router
   const ROUTES = [
     [/^\/(?:markets)?$/, viewMarkets, 'markets'],
@@ -1650,7 +1849,7 @@
     [/^\/leaderboard$/, SOON ? viewSoon('Leaderboard', 'Rankings built only from real, verified LEVERINK trades.') : viewLeaderboard, 'leaderboard'],
     [/^\/watchlist$/, viewWatchlist, 'watchlist'],
     [/^\/rewards$/, SOON ? viewSoon('Rewards', 'Referral links and rewards for traders.') : viewRewards, 'rewards'],
-    [/^\/docs$/, viewDocs, 'docs'],
+    [/^\/docs(?:\/([a-z-]{2,30}))?$/, viewDocs, 'docs'],
     [/^\/terms$/, viewTerms, ''],
     [/^\/trader\/(0x[0-9a-fA-F]{40})$/, viewTrader, 'leaderboard'],
   ];
@@ -1703,5 +1902,24 @@
   setFeedStatus('connecting');
   startFeed();
   renderWallet();
+  // ---------------------------------------------------------------- theme
+  // Light / dark switch. The choice is kept in this browser; theme.js applies
+  // it before the page paints.
+  function applyTheme(theme) {
+    document.documentElement.setAttribute('data-theme', theme);
+    const btn = $('#themebtn');
+    if (btn) btn.textContent = theme === 'light' ? 'Dark' : 'Light';
+  }
+  const themeBtn = $('#themebtn');
+  if (themeBtn) {
+    applyTheme(document.documentElement.getAttribute('data-theme') === 'light' ? 'light' : 'dark');
+    themeBtn.onclick = () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      try { localStorage.setItem('lv_theme', next); } catch { /* storage blocked: applies for this visit only */ }
+      applyTheme(next);
+      if (document.body.classList.contains('wide')) render(); // redraw the chart in the new colours
+    };
+  }
+
   render();
 })();
