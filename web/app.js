@@ -942,7 +942,7 @@
         <td>${num(String(p.szi).replace('-', ''), 4)}</td><td>${usd(p.positionValue)}</td><td>${num(p.entryPx, priceDp(p.entryPx))}</td>
         <td>${c ? `<span data-px="${esc(p.coin)}">${fmtPx(c.price)}</span>` : '—'}</td>
         <td>${signed(p.unrealizedPnl, 2)}${p.returnOnEquity !== undefined ? ' <span class="dim">(' + (Number(p.returnOnEquity) * 100).toFixed(1) + '%)</span>' : ''}</td>
-        <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '—'}</td><td>${usd(p.marginUsed)}</td>
+        <td>${p.liquidationPx ? num(p.liquidationPx, priceDp(p.liquidationPx)) : '<span class="dim" title="Your account balance covers this whole position, so there is no price at which it would be liquidated right now.">None</span>'}</td><td>${usd(p.marginUsed)}</td>
         <td>${tpslText(acct, p.coin)}</td>
         <td>${actions ? `<button class="ghost small" data-tpsl="${esc(p.coin)}">TP/SL</button> <button class="ghost small" data-closep="${esc(p.coin)}">Close</button>` : ''}</td></tr>`;
     }).join('');
@@ -1537,6 +1537,7 @@
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
       <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
       <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet. It arrives on Arbitrum One, not on Ink. You sign a message; the exchange deducts its withdrawal fee.</li>
+      <li><b>Liq. price</b> is the price at which the exchange would force-close a position. It shows <b>None</b> when your account balance is large enough to cover the whole position, which is common with small positions and low leverage. Your whole trading balance backs every position (cross margin).</li>
       <li>A market order fills immediately at the best available price; a limit order waits until the market reaches your price.</li>
       <li>Positions, open orders and trade history appear under the chart. On a position, <b>TP/SL</b> sets or edits its take-profit and stop-loss, and <b>Close</b> closes all or part of it at market or at a limit price. Cancel resting orders under Open orders.</li>
       <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
