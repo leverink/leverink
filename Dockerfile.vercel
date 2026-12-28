@@ -19,6 +19,8 @@ COPY --from=build /src/build/leverinkd /usr/local/bin/leverinkd
 # The example config ships placeholder market specs. The server only starts
 # with them if LEVERINK_ALLOW_EXAMPLE_SPECS=1 is set in the Vercel project.
 COPY config/leverink.example.json /etc/leverink/leverink.json
+COPY web /usr/share/leverink/web
+ENV LEVERINK_WEB_ROOT=/usr/share/leverink/web
 ENV PORT=80
 ENV LEVERINK_DATABASE_PATH=/tmp/leverink.db
 CMD ["leverinkd", "--config", "/etc/leverink/leverink.json"]

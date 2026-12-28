@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LEVERINK</title>
+  <meta name="description" content="LEVERINK — perpetual trading ecosystem: markets, leaderboard, trader profiles, referrals and risk tools.">
+  <link rel="icon" href="/logo.png">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/markets" data-link>
+      <img src="/logo.png" alt="" width="40" height="40">
+      <span>LEVERINK</span>
+    </a>
+    <nav id="nav" aria-label="Main">
+      <a href="/trade" data-link data-nav="trade">Trade</a>
+      <a href="/markets" data-link data-nav="markets">Markets</a>
+      <a href="/portfolio" data-link data-nav="portfolio">Portfolio</a>
+      <a href="/leaderboard" data-link data-nav="leaderboard">Leaderboard</a>
+      <a href="/watchlist" data-link data-nav="watchlist">Watchlist</a>
+      <a href="/rewards" data-link data-nav="rewards">Rewards</a>
+      <a href="/docs" data-link data-nav="docs">Docs</a>
+    </nav>
+    <div id="wallet"></div>
+  </header>
+  <div id="banner" role="status"></div>
+  <main id="app"></main>
+  <div id="modal"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">LEVERINK needs JavaScript enabled.</p></noscript>
+  <script src="/app.js"></script>
+</body>
+</html>

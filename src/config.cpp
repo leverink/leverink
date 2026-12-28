@@ -48,6 +48,7 @@ Config parse_config(const json& j) {
     c.port = s->value("port", c.port);
     c.public_base_url = s->value("public_base_url", c.public_base_url);
     c.cors_allowed_origins = s->value("cors_allowed_origins", c.cors_allowed_origins);
+    c.web_root = s->value("web_root", c.web_root);
   }
   while (!c.public_base_url.empty() && c.public_base_url.back() == '/')
     c.public_base_url.pop_back();
@@ -134,6 +135,8 @@ Config load_config(const std::string& path) {
   }
   if (const char* host = std::getenv("LEVERINK_HOST")) c.host = host;
   if (const char* db = std::getenv("LEVERINK_DATABASE_PATH")) c.database_path = db;
+  if (const char* web = std::getenv("LEVERINK_WEB_ROOT")) c.web_root = web;
+  while (c.web_root.size() > 1 && c.web_root.back() == '/') c.web_root.pop_back();
   if (const char* key = std::getenv("LEVERINK_INGEST_KEY")) c.ingest_key = key;
   if (!c.ingest_key.empty() && c.ingest_key.size() < 32)
     throw std::runtime_error("LEVERINK_INGEST_KEY must be at least 32 characters");

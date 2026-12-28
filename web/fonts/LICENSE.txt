@@ -1,0 +1,4 @@
+Press Start 2P (c) CodeMan38 and VT323 (c) Peter Hull are licensed under the
+SIL Open Font License 1.1: https://openfontlicense.org
+Files obtained from the Fontsource packages @fontsource/press-start-2p and
+@fontsource/vt323.

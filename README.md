@@ -13,6 +13,15 @@
 It is a JSON REST API. The web client (Trade, Markets, Portfolio, Leaderboard,
 Watchlist, Rewards, Docs) talks to it; see [docs/API.md](docs/API.md).
 
+## Web client
+
+`web/` holds the site (plain HTML, CSS and JavaScript, no build step): Trade,
+Markets, Portfolio, Leaderboard, Watchlist, Rewards, Docs and trader profiles.
+Set `server.web_root` in the config (or `LEVERINK_WEB_ROOT`) and `leverinkd`
+serves it on the same address as the API; leave it empty for API-only. The
+client shows only what the API returns: with no venue data it shows empty
+states, never sample data.
+
 ## Data integrity rules (enforced in code)
 
 - **No fabricated data.** Trading data enters only through the authenticated

@@ -39,6 +39,10 @@ struct Config {
   std::string public_base_url = "http://localhost:3000";
   std::vector<std::string> cors_allowed_origins;
 
+  // Optional directory with the web client (index.html, app.js, ...). When
+  // set, the server also serves the site; when empty it is API-only.
+  std::string web_root;
+
   std::string database_path = "leverink.db";
 
   std::string auth_domain = "localhost";

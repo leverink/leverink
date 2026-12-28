@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <mutex>
 #include <unordered_map>
 
@@ -165,9 +167,13 @@ struct ApiServer::Impl {
   httplib::Server server;
   RateLimiter general_limiter{120.0, 4.0};   // burst 120, 4 req/s sustained
   RateLimiter auth_limiter{10.0, 0.2};       // burst 10, 1 req / 5 s sustained
+  std::string index_html;                    // web client entry page, if configured
+
+  static bool is_api_path(const std::string& path) {
+    return path.rfind("/v1/", 0) == 0 || path.rfind("/internal/", 0) == 0 || path == "/healthz";
+  }
 
   void apply_headers(const Request& req, Response& res) const {
-    res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("Cache-Control", "no-store");
     const std::string origin = req.get_header_value("Origin");
     const auto& allowed = s.cfg.cors_allowed_origins;
@@ -246,12 +252,37 @@ void ApiServer::Impl::register_routes() {
   server.set_read_timeout(10, 0);
   server.set_write_timeout(10, 0);
 
+  server.set_default_headers({
+      {"X-Content-Type-Options", "nosniff"},
+      {"Referrer-Policy", "strict-origin-when-cross-origin"},
+      {"Content-Security-Policy",
+       "default-src 'self'; img-src 'self' https: data:; "
+       "style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"},
+  });
+
+  // Optional web client: static files, plus index.html for client-side routes
+  // such as /leaderboard or /trader/0x...
+  if (!s.cfg.web_root.empty()) {
+    std::ifstream in(s.cfg.web_root + "/index.html", std::ios::binary);
+    if (!in) throw std::runtime_error("web_root has no index.html: " + s.cfg.web_root);
+    index_html.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    if (!server.set_mount_point("/", s.cfg.web_root))
+      throw std::runtime_error("web_root is not a directory: " + s.cfg.web_root);
+  }
+
   server.Options(R"(.*)", [this](const Request& req, Response& res) {
     apply_headers(req, res);
     res.status = 204;
   });
   server.set_error_handler([this](const Request& req, Response& res) {
     if (!res.body.empty()) return;  // already a JSON error from dispatch()
+    if (!index_html.empty() && req.method == "GET" && res.status == 404 &&
+        !is_api_path(req.path)) {
+      res.status = 200;
+      res.set_content(index_html, "text/html; charset=utf-8");
+      return;
+    }
     apply_headers(req, res);
     const int status = res.status > 0 ? res.status : 404;
     write_error(res, status, status == 404 ? "not_found" : "error",
