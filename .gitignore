@@ -1,0 +1,7 @@
+build/
+*.db
+*.db-wal
+*.db-shm
+config/leverink.json
+.env
+compile_commands.json

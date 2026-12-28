@@ -1,0 +1,73 @@
+// LEVERINK server configuration (JSON with comments).
+//
+// !!! The market specs below are PLACEHOLDERS, not any venue's real numbers.
+// !!! The server refuses to start while a spec_source begins with "EXAMPLE"
+// !!! (unless --allow-example-specs is passed for local development).
+// Replace every value with the trading venue's published contract
+// specification and set spec_source to where it came from, e.g.
+// "Venue docs v3.2, fetched 2027-01-05".
+//
+// Decimals are strings. Secrets are NOT stored here: set LEVERINK_INGEST_KEY
+// in the environment.
+{
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080,
+    // Used to build shareable profile URLs and referral links.
+    "public_base_url": "https://leverink.xyz",
+    // Browser origins allowed to call the API.
+    "cors_allowed_origins": ["https://leverink.xyz", "http://localhost:3000"]
+  },
+  "database": {
+    "path": "leverink.db"
+  },
+  "auth": {
+    // Shown in the wallet sign-in message; must match the site the user is on.
+    "domain": "leverink.xyz",
+    "challenge_ttl_seconds": 300,
+    "session_ttl_seconds": 604800
+  },
+  "risk": {
+    // A ticker older than this is never treated as a live price.
+    "ticker_stale_after_seconds": 15,
+    // Product-level alert thresholds (these are LEVERINK choices, not venue rules).
+    "alert_thresholds": {
+      "liquidation_distance_pct": "10",
+      "margin_utilization_pct": "80",
+      "unrealized_loss_pct": "50",
+      "effective_leverage": "10"
+    }
+  },
+  "markets": [
+    {
+      "symbol": "BTC-PERP",
+      "base": "BTC",
+      "quote": "USD",
+      "max_leverage": "50",
+      "maintenance_margin_rate": "0.005",
+      "taker_fee_rate": "0.0005",
+      "maker_fee_rate": "0.0002",
+      "spec_source": "EXAMPLE - replace with the venue's published BTC-PERP specification"
+    },
+    {
+      "symbol": "ETH-PERP",
+      "base": "ETH",
+      "quote": "USD",
+      "max_leverage": "50",
+      "maintenance_margin_rate": "0.005",
+      "taker_fee_rate": "0.0005",
+      "maker_fee_rate": "0.0002",
+      "spec_source": "EXAMPLE - replace with the venue's published ETH-PERP specification"
+    },
+    {
+      "symbol": "SOL-PERP",
+      "base": "SOL",
+      "quote": "USD",
+      "max_leverage": "20",
+      "maintenance_margin_rate": "0.01",
+      "taker_fee_rate": "0.0005",
+      "maker_fee_rate": "0.0002",
+      "spec_source": "EXAMPLE - replace with the venue's published SOL-PERP specification"
+    }
+  ]
+}
