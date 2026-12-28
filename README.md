@@ -36,7 +36,7 @@ through `web/vendor/trading.js` (source and rebuild steps in `web-src/`). The
 user approves a browser-held trading key once ("Enable trading"); that key can
 place and cancel orders and set leverage, but cannot withdraw. Supported:
 market and limit orders, leverage, reduce-only, take-profit / stop-loss,
-cancel, close position. Deposits are not implemented. Every order passes a
+cancel, close position, and an in-site USDC deposit (a plain transfer to the exchange bridge, which its docs mark as legacy: re-check before launch). Every order passes a
 confirmation dialog. The signing output was cross-checked offline against the
 official Python SDK; it has not been exercised against the live exchange here.
 

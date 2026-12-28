@@ -20,6 +20,10 @@
     chainId: '0xa4b1',
     rpc: 'https://arb1.arbitrum.io/rpc',
     usdc: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831', // native USDC (6 decimals)
+    // Exchange deposit bridge on Arbitrum, from the exchange's developer docs
+    // (bridge2 page). Marked "legacy/deprecated" there: re-check before launch.
+    bridge: '0x2df1c51e09aecf9cacb7bc98cb1742757f163df7',
+    minDeposit: 5, // USDC; smaller deposits are not credited
     params: {
       chainId: '0xa4b1', chainName: 'Arbitrum One', rpcUrls: ['https://arb1.arbitrum.io/rpc'],
       nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }, blockExplorerUrls: ['https://arbiscan.io'],
@@ -565,6 +569,63 @@
     }
   }
 
+  // ---------------------------------------------------------------- deposit
+  // Converts "7.71" to integer USDC units (6 decimals) without floats.
+  function usdcUnits(text) {
+    const m = /^(\d{1,12})(?:\.(\d{1,6}))?$/.exec(String(text).trim());
+    if (!m) throw new Error('Enter an amount like 7.5');
+    return BigInt(m[1]) * 1000000n + BigInt((m[2] || '').padEnd(6, '0') || '0');
+  }
+  // Sends USDC from the user's wallet to the exchange bridge: a standard
+  // ERC-20 transfer the user confirms in their wallet.
+  async function sendDeposit(amountText) {
+    const provider = currentProvider();
+    if (!provider) throw new Error('Wallet not found. Disconnect and connect your wallet again.');
+    const units = usdcUnits(amountText);
+    if (units < BigInt(ARBITRUM.minDeposit) * 1000000n) throw new Error(`The minimum deposit is ${ARBITRUM.minDeposit} USDC. Smaller deposits are not credited.`);
+    const accounts = await provider.request({ method: 'eth_requestAccounts' });
+    if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
+    await switchToArbitrum(provider);
+    const chain = await provider.request({ method: 'eth_chainId' });
+    if (String(chain).toLowerCase() !== ARBITRUM.chainId) throw new Error('Switch your wallet to Arbitrum One, then try again.');
+    walletCache.at = 0;
+    const wallet = await loadWallet(state.address);
+    if (units > usdcUnits(wallet.usdc)) throw new Error(`Your wallet holds ${wallet.usdc} USDC on Arbitrum.`);
+    if (Number(wallet.eth) <= 0) throw new Error('Your wallet has no ETH on Arbitrum to pay the network fee. Add a small amount of ETH on Arbitrum (a few cents is enough), then try again.');
+    const pad = (hex) => hex.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+    const data = '0xa9059cbb' + pad(ARBITRUM.bridge) + pad(units.toString(16)); // transfer(address,uint256)
+    const hash = await provider.request({ method: 'eth_sendTransaction', params: [{ from: accounts[0], to: ARBITRUM.usdc, data, value: '0x0' }] });
+    walletCache.at = 0;
+    return hash;
+  }
+
+  function openDeposit(walletUsdc, onDone) {
+    const max = (Math.floor(Number(walletUsdc) * 100) / 100).toFixed(2);
+    const dlg = modal(`<h2>Deposit USDC</h2>
+      <p>Move USDC from your wallet into your trading account. You confirm one transaction in your wallet.</p>
+      <label>Amount (USDC) <button type="button" class="ghost small" id="d-max">Max ${esc(max)}</button><input id="d-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
+      <div class="note warn"><ul>
+        <li>Minimum ${ARBITRUM.minDeposit} USDC. A smaller deposit is not credited and cannot be recovered.</li>
+        <li>Needs a little ETH on Arbitrum for the network fee.</li>
+        <li>Funds are sent to the Hyperliquid exchange bridge and held by that exchange, not by LEVERINK. It usually arrives within a minute.</li>
+        <li>New feature: try a small amount first.</li></ul></div>
+      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="d-go">Deposit</button></div>`);
+    $('#d-max', dlg).onclick = () => { $('#d-amt', dlg).value = max; };
+    $('#d-go', dlg).onclick = async () => {
+      const btn = $('#d-go', dlg);
+      btn.disabled = true; btn.textContent = 'Confirm in wallet…';
+      try {
+        await sendDeposit($('#d-amt', dlg).value.replace(/,/g, ''));
+        closeModal();
+        toast('Deposit sent. Your trading balance updates when it arrives, usually within a minute.');
+        if (onDone) onDone();
+      } catch (err) {
+        btn.disabled = false; btn.textContent = 'Deposit';
+        toast(err && err.code === 4001 ? 'Request rejected in wallet' : (err && err.message) || 'Deposit failed', true);
+      }
+    };
+  }
+
   // ------------------------------------------------------------- watchlist
   // Signed in: stored on the account. Signed out: stored in this browser and
   // merged into the account on the next sign-in.
@@ -854,7 +915,7 @@
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
           <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
-          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small></span><b id="o-wallet">—</b></div>
+          <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small> <button type="button" class="ghost small" id="o-dep" hidden>Deposit</button></span><b id="o-wallet">—</b></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
           <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
           <label id="o-pricewrap" hidden>Limit price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
@@ -881,7 +942,8 @@
     const submit = $('#o-submit');
     const val = (id) => $(id).value.trim().replace(/,/g, '');
     const position = () => ((ticket.acct && ticket.acct.perp.assetPositions) || []).map((a) => a.position).find((p) => p && p.coin === coin.name && Number(p.szi) !== 0);
-    const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? 'empty' : !ticket.approved ? 'enable' : 'trade');
+    const canDeposit = () => ticket.wallet >= ARBITRUM.minDeposit;
+    const mode = () => (!state.token ? 'connect' : !(ticket.trading > 0) && !position() ? (canDeposit() ? 'deposit' : 'empty') : !ticket.approved ? 'enable' : 'trade');
     const refPrice = () => (ticket.type === 'limit' ? Number(val('#o-price')) : coin.price);
 
     const paintTicket = () => {
@@ -897,10 +959,12 @@
       const m = mode();
       const label = ticket.side === 'buy' ? 'Buy / Long' : 'Sell / Short';
       submit.disabled = ticket.busy || m === 'empty';
-      submit.textContent = ticket.busy ? 'Working…' : m === 'connect' ? 'Connect wallet' : m === 'empty' ? 'No trading balance' : m === 'enable' ? 'Enable trading' : label;
+      submit.textContent = ticket.busy ? 'Working…' : m === 'connect' ? 'Connect wallet' : m === 'empty' ? 'No trading balance' : m === 'deposit' ? 'Deposit to start trading' : m === 'enable' ? 'Enable trading' : label;
+      $('#o-dep').hidden = !state.token || !canDeposit();
       $('#o-note').hidden = m === 'trade';
       $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
-        : m === 'empty' ? 'Your trading account is empty. USDC has to be deposited into it (minimum 5 USDC) before an order can be placed; USDC that is still in your wallet cannot back a position. Deposits from this site are not available yet.'
+        : m === 'empty' ? `Your trading account is empty and your wallet holds less than ${ARBITRUM.minDeposit} USDC on Arbitrum, the minimum deposit.`
+        : m === 'deposit' ? 'Move your wallet USDC into your trading account with one confirmation, then trade.'
         : m === 'enable' ? 'One free wallet signature lets this browser place orders for you. It cannot withdraw your funds.' : '';
     };
 
@@ -953,6 +1017,7 @@
     submit.onclick = () => {
       const m = mode();
       if (m === 'connect') openConnect();
+      else if (m === 'deposit') openDeposit(ticket.walletText, refreshWallet);
       else if (m === 'enable') run(async () => { await enableTrading(); ticket.approved = true; return 'Trading enabled'; });
       else if (m === 'trade') run(placeOrder);
     };
@@ -1029,8 +1094,19 @@
         };
       }
     };
+    function refreshWallet() {
+      if (!state.token) return;
+      loadWallet(state.address).then((w) => {
+        if (!alive()) return;
+        $('#o-wallet').textContent = '$' + num(w.usdc, 2);
+        ticket.wallet = Number(w.usdc);
+        ticket.walletText = w.usdc;
+        paintTicket();
+      }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
+    }
+    $('#o-dep').onclick = () => openDeposit(ticket.walletText, refreshWallet);
     if (state.token) {
-      loadWallet(state.address).then((w) => { if (alive()) { $('#o-wallet').textContent = '$' + num(w.usdc, 2); ticket.wallet = Number(w.usdc); } }).catch(() => { if (alive()) $('#o-wallet').textContent = 'unavailable'; });
+      refreshWallet();
       refreshAcct();
       if (agentKey()) agentStillApproved().then((ok) => { if (alive() && !ok) { ticket.approved = false; paintTicket(); } });
     }
@@ -1038,6 +1114,7 @@
     state.timer = setInterval(() => {
       if (ticket.type === 'market' && !ticket.busy) paintTicket();
       if (++ticks % 6 === 0) refreshAcct();
+      if (ticks % 30 === 0) refreshWallet();
     }, 1000);
 
     $('#mkt').onchange = (e) => go('/trade/' + e.target.value);
@@ -1266,7 +1343,7 @@
       <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, a live order book and a live list of recent trades.</li>
       <li>Click a price in the order book to copy it into the order ticket.</li>
       <li>The status line at the bottom of every page shows whether market data is live.</li></ul>`],
-    ['trading', 'Trading', `<ol><li><b>Fund your trading account.</b> Trading uses USDC held in your trading account, with a 5 USDC minimum deposit. USDC that is still in your wallet cannot back a position.</li>
+    ['trading', 'Trading', `<ol><li><b>Deposit.</b> Press Deposit on the Trade page and confirm one transaction to move USDC from your wallet (on Arbitrum One) into your trading account. The minimum is 5 USDC, and you need a little ETH on Arbitrum for the network fee. It usually arrives within a minute.</li>
       <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
       <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
