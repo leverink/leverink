@@ -24,6 +24,12 @@ window.LVTrade = {
     const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
     return new ExchangeClient({ transport, wallet }).approveAgent({ agentAddress, agentName: 'LEVERINK' });
   },
+  // Withdrawals are signed by the account owner's wallet, never by the trading
+  // key, and always go back to the owner's own address.
+  withdraw(provider, userAddress, amount) {
+    const wallet = createWalletClient({ account: userAddress, chain: arbitrum, transport: custom(provider) });
+    return new ExchangeClient({ transport, wallet }).withdraw3({ destination: userAddress, amount });
+  },
   order: (privateKey, params) => agent(privateKey).order(params),
   cancel: (privateKey, asset, oid) => agent(privateKey).cancel({ cancels: [{ a: asset, o: oid }] }),
   updateLeverage: (privateKey, asset, leverage) => agent(privateKey).updateLeverage({ asset, isCross: true, leverage }),

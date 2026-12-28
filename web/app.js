@@ -91,6 +91,7 @@
   const coinOf = (symbol) => String(symbol).replace(/-PERP$/, '');
 
   function toast(message, bad = false) {
+    for (const old of $$('#toast .toast')) if (old.textContent === message) old.remove();
     const el = document.createElement('div');
     el.className = 'toast' + (bad ? ' bad' : '');
     el.textContent = message;
@@ -626,6 +627,46 @@
     };
   }
 
+  // --------------------------------------------------------------- withdraw
+  function openWithdraw(available, onDone) {
+    const lib = window.LVTrade;
+    const max = (Math.floor(Number(available) * 100) / 100).toFixed(2);
+    const dlg = modal(`<h2>Withdraw USDC</h2>
+      <p>Move USDC from your trading account back to your own wallet on Arbitrum One. You sign one free message; no network fee is needed.</p>
+      <label>Amount (USDC) <button type="button" class="ghost small" id="w-max">Max ${esc(max)}</button><input id="w-amt" inputmode="decimal" value="${esc(max)}" autocomplete="off"></label>
+      <p class="kv" style="margin-top:10px"><span>Goes to</span><b class="mono">${esc(short(state.address))} (your wallet)</b></p>
+      <div class="note warn"><ul>
+        <li>The exchange deducts its withdrawal fee (about 1 USDC) from the amount.</li>
+        <li>It usually arrives in a few minutes.</li>
+        <li>Only money not tied up in open positions can be withdrawn.</li></ul></div>
+      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Cancel</button><button id="w-go">Withdraw</button></div>`);
+    $('#w-max', dlg).onclick = () => { $('#w-amt', dlg).value = max; };
+    $('#w-go', dlg).onclick = async () => {
+      const btn = $('#w-go', dlg);
+      try {
+        if (!lib) throw new Error('The trading module did not load. Reload the page.');
+        const text = $('#w-amt', dlg).value.trim().replace(/,/g, '');
+        const units = usdcUnits(text);
+        if (units <= 1000000n) throw new Error('Enter more than 1 USDC, the withdrawal fee.');
+        if (units > usdcUnits(max)) throw new Error(`You can withdraw up to ${max} USDC.`);
+        const provider = currentProvider();
+        if (!provider) throw new Error('Wallet not found. Disconnect and connect your wallet again.');
+        const accounts = await provider.request({ method: 'eth_requestAccounts' });
+        if (!accounts || String(accounts[0]).toLowerCase() !== state.address) throw new Error('Switch your wallet to the account you signed in with.');
+        await switchToArbitrum(provider);
+        btn.disabled = true; btn.textContent = 'Sign in wallet…';
+        await lib.withdraw(provider, state.address, text);
+        closeModal();
+        walletCache.at = 0;
+        toast('Withdrawal requested. It usually reaches your wallet in a few minutes.');
+        if (onDone) onDone();
+      } catch (err) {
+        btn.disabled = false; btn.textContent = 'Withdraw';
+        toast(err && err.code === 4001 ? 'Request rejected in wallet' : (err && err.message) || 'Withdrawal failed', true);
+      }
+    };
+  }
+
   // ------------------------------------------------------------- watchlist
   // Signed in: stored on the account. Signed out: stored in this browser and
   // merged into the account on the next sign-in.
@@ -914,12 +955,12 @@
         <section class="panel order" id="order">
           <div class="seg"><button class="buy on" data-side="buy">Buy / Long</button><button class="sell" data-side="sell">Sell / Short</button></div>
           <div class="tabs"><button class="ghost small on" data-ot="market">Market</button><button class="ghost small" data-ot="limit">Limit</button></div>
-          <div class="kv"><span>Available to trade</span><b id="o-avail">—</b></div>
+          <div class="kv"><span>Available to trade <button type="button" class="ghost small" id="o-wd" hidden>Withdraw</button></span><b id="o-avail">—</b></div>
           <div class="kv"><span>In wallet <small class="dim">(USDC, Arbitrum)</small> <button type="button" class="ghost small" id="o-dep" hidden>Deposit</button></span><b id="o-wallet">—</b></div>
           <div class="kv"><span>Current position</span><b id="o-pos">—</b></div>
           <label>Leverage <b id="o-levtxt"></b><input type="range" id="o-lev" min="1" max="${maxLev}" step="1"></label>
           <label id="o-pricewrap" hidden>Limit price (USD)<input id="o-price" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
-          <label>Size (${n}) <button type="button" class="ghost small" id="o-max">Max</button><input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
+          <label>Size (${n}) <button type="button" class="ghost small" id="o-max">Max</button><button type="button" class="ghost small" id="o-min">Min</button><input id="o-size" inputmode="decimal" placeholder="0.00" autocomplete="off"></label>
           <div class="form two"><label>Take profit at<input id="o-tp" inputmode="decimal" placeholder="optional" autocomplete="off"></label>
             <label>Stop loss at<input id="o-sl" inputmode="decimal" placeholder="optional" autocomplete="off"></label></div>
           <label class="check"><input type="checkbox" id="o-reduce">Reduce only (close, never open)</label>
@@ -961,6 +1002,7 @@
       submit.disabled = ticket.busy || m === 'empty';
       submit.textContent = ticket.busy ? 'Working…' : m === 'connect' ? 'Connect wallet' : m === 'empty' ? 'No trading balance' : m === 'deposit' ? 'Deposit to start trading' : m === 'enable' ? 'Enable trading' : label;
       $('#o-dep').hidden = !state.token || !canDeposit();
+      $('#o-wd').hidden = !state.token || !(ticket.trading > 1);
       $('#o-note').hidden = m === 'trade';
       $('#o-note').textContent = m === 'connect' ? 'Connect a wallet to trade.'
         : m === 'empty' ? `Your trading account is empty and your wallet holds less than ${ARBITRUM.minDeposit} USDC on Arbitrum, the minimum deposit.`
@@ -981,7 +1023,7 @@
         px = ticket.type === 'limit' ? lib.formatPrice(val('#o-price'), coin.szDecimals) : lib.formatPrice(String(ref * (isBuy ? 1.05 : 0.95)), coin.szDecimals);
       } catch { throw new Error('That price is not valid for this market.'); }
       const value = Number(size) * ref;
-      if (!reduceOnly && value < 10) throw new Error('The minimum order is $10 of position size. Increase the size or the leverage.');
+      if (!reduceOnly && value < 10) throw new Error('The exchange only accepts orders of at least $10 position size. Press Min to fill the smallest size; with leverage it needs only ' + fmtUsd(10 / ticket.lev) + ' of your balance.');
       if (!reduceOnly && value / ticket.lev > ticket.trading) throw new Error('Not enough balance: this order needs ' + fmtUsd(value / ticket.lev) + ' and you have ' + fmtUsd(ticket.trading) + '.');
       const orders = [{ a: coin.idx, b: isBuy, p: px, s: size, r: reduceOnly, t: { limit: { tif: ticket.type === 'limit' ? 'Gtc' : 'Ioc' } } }];
       const lines = [`${isBuy ? 'Buy / Long' : 'Sell / Short'} ${size} ${coin.name}`,
@@ -1038,6 +1080,15 @@
       try { $('#o-size').value = lib.formatSize(String((ticket.trading * ticket.lev * 0.95) / px), coin.szDecimals); } catch { $('#o-size').value = ''; }
       paintTicket();
     };
+    // Smallest size the exchange accepts: $10 of position value, rounded up to the lot size.
+    $('#o-min').onclick = () => {
+      const px = refPrice();
+      if (!(px > 0)) return;
+      const step = 10 ** coin.szDecimals;
+      $('#o-size').value = (Math.ceil((10.1 / px) * step) / step).toFixed(coin.szDecimals);
+      paintTicket();
+    };
+    $('#o-wd').onclick = () => openWithdraw(ticket.acct ? ticket.acct.perp.withdrawable : '0', () => { setTimeout(refreshAcct, 1500); setTimeout(refreshWallet, 60000); });
     $('#o-size').oninput = paintTicket;
     $('#o-price').oninput = paintTicket;
     paintTicket();
@@ -1347,7 +1398,8 @@
       <li><b>Enable trading.</b> Press Enable trading once and sign the free message. This creates a trading key in your browser that can place and cancel orders for you. It cannot withdraw or move your funds.</li>
       <li><b>Place an order.</b> Choose Buy / Long or Sell / Short, Market or Limit, set leverage and size, and optionally a take-profit and stop-loss price. Check the summary and press Confirm.</li></ol>
       <ul><li><b>Position size</b> is the full value of the trade. <b>Margin</b> is the part you put up: position size divided by leverage.</li>
-      <li>The smallest order is $10 of position size.</li>
+      <li>The exchange's smallest order is $10 of <i>position size</i>, not $10 of your money: at 5x leverage a $10 position uses $2 of balance. The Min button fills that size.</li>
+      <li><b>Withdraw</b> on the Trade page sends available USDC back to your own wallet on Arbitrum One. You sign a message; the exchange deducts its withdrawal fee.</li>
       <li>Positions, open orders and trade history appear under the chart. Use Close and Cancel there.</li>
       <li>Orders are executed on, and trading funds are held by, the Hyperliquid exchange. LEVERINK never holds your funds.</li></ul>`],
     ['portfolio', 'Portfolio', `<ul><li>After you connect, Portfolio shows your trading account: account value, available balance, open positions, open orders and trade history.</li>
