@@ -13,7 +13,7 @@
     ws: 'wss://api.hyperliquid.xyz/ws',
     label: 'live market data',
   };
-  const LINKS = { x: 'https://x.com', github: 'https://github.com/leverink/leverink' };
+  const LINKS = { x: 'https://x.com/LeverInkX', github: 'https://github.com/leverink/leverink' };
 
   // Wallet balances and deposits use native USDC on Ink.
   // Addresses are from Circle's published contract lists (USDC contract
