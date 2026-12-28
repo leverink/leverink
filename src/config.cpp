@@ -49,6 +49,7 @@ Config parse_config(const json& j) {
     c.public_base_url = s->value("public_base_url", c.public_base_url);
     c.cors_allowed_origins = s->value("cors_allowed_origins", c.cors_allowed_origins);
     c.web_root = s->value("web_root", c.web_root);
+    c.market_data_origins = s->value("market_data_origins", c.market_data_origins);
   }
   while (!c.public_base_url.empty() && c.public_base_url.back() == '/')
     c.public_base_url.pop_back();
@@ -138,6 +139,18 @@ Config load_config(const std::string& path) {
   if (const char* web = std::getenv("LEVERINK_WEB_ROOT")) c.web_root = web;
   while (c.web_root.size() > 1 && c.web_root.back() == '/') c.web_root.pop_back();
   if (const char* key = std::getenv("LEVERINK_INGEST_KEY")) c.ingest_key = key;
+  if (const char* file = std::getenv("LEVERINK_SESSION_SECRET_FILE")) {
+    std::ifstream secret_in(file);
+    if (!secret_in) throw std::runtime_error(std::string("cannot read session secret file ") + file);
+    std::getline(secret_in, c.session_secret);
+  }
+  if (const char* secret = std::getenv("LEVERINK_SESSION_SECRET")) c.session_secret = secret;
+  if (!c.session_secret.empty() && c.session_secret.size() < 32)
+    throw std::runtime_error("the session secret must be at least 32 characters");
+  for (const auto& origin : c.market_data_origins)
+    if (origin.find_first_of(" ;,'\"") != std::string::npos ||
+        (origin.rfind("https://", 0) != 0 && origin.rfind("wss://", 0) != 0))
+      throw std::runtime_error("config: invalid market_data_origins entry: " + origin);
   if (!c.ingest_key.empty() && c.ingest_key.size() < 32)
     throw std::runtime_error("LEVERINK_INGEST_KEY must be at least 32 characters");
   return c;

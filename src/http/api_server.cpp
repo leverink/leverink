@@ -252,13 +252,16 @@ void ApiServer::Impl::register_routes() {
   server.set_read_timeout(10, 0);
   server.set_write_timeout(10, 0);
 
+  std::string connect_src = "connect-src 'self'";
+  for (const auto& origin : s.cfg.market_data_origins) connect_src += " " + origin;
+
   server.set_default_headers({
       {"X-Content-Type-Options", "nosniff"},
       {"Referrer-Policy", "strict-origin-when-cross-origin"},
       {"Content-Security-Policy",
        "default-src 'self'; img-src 'self' https: data:; "
-       "style-src 'self' 'unsafe-inline'; font-src 'self'; connect-src 'self'; "
-       "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"},
+       "style-src 'self' 'unsafe-inline'; font-src 'self'; " + connect_src +
+           "; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"},
   });
 
   // Optional web client: static files, plus index.html for client-side routes
@@ -345,7 +348,9 @@ void ApiServer::Impl::register_public() {
         [this](const Request& req, Ctx&) {
           const json body = parse_body(req);
           const Challenge c = s.auth.create_challenge(req_str(body, "address"));
-          return json{{"message", c.message}, {"expires_at", c.expires_at}};
+          json out = {{"message", c.message}, {"expires_at", c.expires_at}};
+          if (!c.ticket.empty()) out["ticket"] = c.ticket;
+          return out;
         },
         /*auth_route=*/true);
 
@@ -353,7 +358,9 @@ void ApiServer::Impl::register_public() {
         [this](const Request& req, Ctx&) {
           const json body = parse_body(req);
           const Session session =
-              s.auth.verify(req_str(body, "address"), req_str(body, "signature"));
+              s.auth.verify(req_str(body, "address"), req_str(body, "signature"),
+                            body.value("message", std::string()),
+                            body.value("ticket", std::string()));
           return json{{"token", session.token},
                       {"address", session.address},
                       {"expires_at", session.expires_at}};
@@ -368,7 +375,8 @@ void ApiServer::Impl::register_public() {
 
 // ----------------------------------------------------------- account routes
 void ApiServer::Impl::register_account() {
-  const std::string kMarket = R"(([A-Z0-9-]{3,24}))";
+  // Watchlist symbols may be any listed market, not only configured ones.
+  const std::string kMarket = R"(([A-Za-z0-9-]{3,24}))";
 
   route("GET", "/v1/me/profile", Access::User,
         [this](const Request&, Ctx& ctx) { return s.profiles.own_profile(*ctx.user); });

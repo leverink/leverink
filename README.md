@@ -22,6 +22,19 @@ serves it on the same address as the API; leave it empty for API-only. The
 client shows only what the API returns: with no venue data it shows empty
 states, never sample data.
 
+**Live market data.** Prices, funding, volume and candles for the top 100
+perpetual markets are read by the browser straight from a public market-data
+feed (Hyperliquid's public API; see `FEED` at the top of `web/app.js` and
+`server.market_data_origins` in the config). It is read-only reference data:
+no orders are sent anywhere, and order entry stays disabled until LEVERINK is
+integrated with an exchange. Charts use TradingView Lightweight Charts
+(Apache-2.0, bundled in `web/vendor/`).
+
+**Stateless sign-in.** With `LEVERINK_SESSION_SECRET` (or
+`LEVERINK_SESSION_SECRET_FILE`) set, sign-in challenges and session tokens are
+signed instead of stored, so sessions survive restarts and work across several
+instances. Without it, sessions are rows in the database.
+
 ## Data integrity rules (enforced in code)
 
 - **No fabricated data.** Trading data enters only through the authenticated

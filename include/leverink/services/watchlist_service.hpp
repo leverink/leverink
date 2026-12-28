@@ -28,6 +28,8 @@ class WatchlistService {
   nlohmann::json view(std::string_view address);
 
  private:
+  nlohmann::json entry(const std::string& symbol);
+
   Database& db_;
   MarketService& markets_;
   Clock clock_;

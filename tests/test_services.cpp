@@ -242,6 +242,46 @@ TEST_CASE_FIXTURE(Fixture, "wallet sign-in") {
   }
 }
 
+TEST_CASE_FIXTURE(Fixture, "stateless sign-in works without shared database state") {
+  cfg.session_secret = "unit-test-session-secret-0123456789abcdef";
+  const std::string addr = testutil::kKeyOneAddress;
+  const auto key = testutil::test_key_one();
+
+  const Challenge c = auth.create_challenge(addr);
+  REQUIRE_FALSE(c.ticket.empty());
+  const std::string sig = testutil::personal_sign(key, c.message);
+
+  // Another instance would have none of these rows.
+  db.exec("DELETE FROM auth_challenges");
+  const Session s = auth.verify(addr, sig, c.message, c.ticket);
+  db.exec("DELETE FROM sessions");
+  CHECK(auth.authenticate(s.token) == addr);
+
+  SUBCASE("tampering is rejected") {
+    std::string forged = s.token;
+    forged[forged.size() - 1] = forged.back() == 'a' ? 'b' : 'a';
+    CHECK_FALSE(auth.authenticate(forged).has_value());
+    // A token for another address cannot reuse this signature.
+    std::string other = s.token;
+    other.replace(3, 42, kAlice);
+    CHECK_FALSE(auth.authenticate(other).has_value());
+    CHECK(status_of([&] { auth.verify(addr, sig, c.message + " ", c.ticket); }) == 401);
+    CHECK(status_of([&] { auth.verify(addr, sig, c.message, "9999999999999.deadbeef"); }) == 401);
+    CHECK(status_of([&] { auth.verify(kAlice, sig, c.message, c.ticket); }) == 401);
+    CHECK(status_of([&] { auth.verify(addr, sig, "", ""); }) == 401);
+  }
+  SUBCASE("challenges and tokens expire") {
+    now += cfg.challenge_ttl_ms + 1;
+    CHECK(status_of([&] { auth.verify(addr, sig, c.message, c.ticket); }) == 401);
+    now += cfg.session_ttl_ms;
+    CHECK_FALSE(auth.authenticate(s.token).has_value());
+  }
+  SUBCASE("a token signed with a different secret is rejected") {
+    cfg.session_secret = "another-secret-another-secret-another-0000";
+    CHECK_FALSE(auth.authenticate(s.token).has_value());
+  }
+}
+
 TEST_CASE_FIXTURE(Fixture, "public profiles separate verified and self-reported data") {
   seed_fills();
   profiles.update(kAlice, {{"username", "alice_01"}, {"avatar_url", "https://cdn.test/a.png"}});
@@ -286,7 +326,7 @@ TEST_CASE_FIXTURE(Fixture, "watchlist") {
   watchlist.add(kAlice, "BTC-PERP");   // idempotent
   now += 1;
   watchlist.add(kAlice, "ETH-PERP");
-  CHECK(status_of([&] { watchlist.add(kAlice, "DOGE-PERP"); }) == 404);
+  CHECK(status_of([&] { watchlist.add(kAlice, "bad symbol!"); }) == 400);
 
   json w = watchlist.view(kAlice);
   REQUIRE(w["favorites"].size() == 2);
@@ -304,6 +344,12 @@ TEST_CASE_FIXTURE(Fixture, "watchlist") {
   watchlist.remove(kAlice, "BTC-PERP");
   CHECK(watchlist.view(kAlice)["favorites"].size() == 1);
   CHECK(watchlist.view(kBob)["favorites"].empty());
+
+  // Any well-formed symbol can be starred, including ones with no server spec.
+  watchlist.add(kBob, "kPEPE-PERP");
+  CHECK(watchlist.view(kBob)["favorites"][0]["symbol"] == "kPEPE-PERP");
+  CHECK(watchlist.view(kBob)["favorites"][0]["ticker"].is_null());
+  watchlist.remove(kBob, "kPEPE-PERP");
 
   watchlist.record_view(kAlice, "SOL-PERP");
   now += 1;

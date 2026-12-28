@@ -44,6 +44,10 @@ std::string random_hex(std::size_t n_bytes);
 // Random string over a 32-symbol unambiguous alphabet (no 0/O/1/I).
 std::string random_code(std::size_t length);
 
+// Keyed MAC (hex) built on Keccak-256, used to sign stateless session tokens.
+// Prefixing the key is sound for sponge hashes (no length-extension).
+std::string mac_hex(std::string_view secret, std::string_view data);
+
 // Constant-time string comparison for secrets.
 bool constant_time_equal(std::string_view a, std::string_view b);
 

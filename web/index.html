@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>LEVERINK</title>
-  <meta name="description" content="LEVERINK — perpetual trading ecosystem: markets, leaderboard, trader profiles, referrals and risk tools.">
+  <meta name="description" content="LEVERINK — live perpetual markets, charts, leaderboard, trader profiles, referrals and risk tools.">
   <link rel="icon" href="/logo.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
@@ -22,14 +22,21 @@
       <a href="/watchlist" data-link data-nav="watchlist">Watchlist</a>
       <a href="/rewards" data-link data-nav="rewards">Rewards</a>
       <a href="/docs" data-link data-nav="docs">Docs</a>
+      <a href="https://x.com" data-ext="x" target="_blank" rel="noopener noreferrer">X</a>
+      <a href="https://github.com" data-ext="github" target="_blank" rel="noopener noreferrer">GitHub</a>
     </nav>
     <div id="wallet"></div>
   </header>
-  <div id="banner" role="status"></div>
+  <div id="tape" aria-label="Live prices"></div>
   <main id="app"></main>
+  <footer class="foot">
+    <span id="feedstatus" class="feed connecting">Connecting…</span>
+    <span class="dim">Prices are market data, not offers to trade. Not financial advice.</span>
+  </footer>
   <div id="modal"></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <noscript><p class="noscript">LEVERINK needs JavaScript enabled.</p></noscript>
+  <script src="/vendor/lightweight-charts.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

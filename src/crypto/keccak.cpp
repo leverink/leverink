@@ -107,6 +107,17 @@ std::optional<std::vector<std::uint8_t>> from_hex(std::string_view hex) {
   return out;
 }
 
+std::string mac_hex(std::string_view secret, std::string_view data) {
+  std::string buf = "leverink-mac-v1";
+  buf += '\0';
+  buf += std::to_string(secret.size());
+  buf += ':';
+  buf += secret;
+  buf += '\0';
+  buf += data;
+  return to_hex(keccak256(buf));
+}
+
 bool constant_time_equal(std::string_view a, std::string_view b) {
   if (a.size() != b.size()) return false;
   unsigned char diff = 0;

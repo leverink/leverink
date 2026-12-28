@@ -41,6 +41,10 @@ Show an "incomplete data" label whenever `complete` is `false`.
 | POST | `/v1/auth/verify` | – | Body `{"address", "signature"}` → `{"token", "address", "expires_at"}` |
 | POST | `/v1/auth/logout` | user | Revokes the session |
 
+When the server runs in stateless mode the challenge also returns a `ticket`;
+send it back to `/v1/auth/verify` together with the `message`
+(`{"address", "signature", "message", "ticket"}`).
+
 Flow: request a challenge, have the wallet sign `message` verbatim with
 `personal_sign`, post the signature. Works with any EVM wallet that supports
 `personal_sign` (MetaMask, Rabby, WalletConnect wallets, Coinbase Wallet, …).

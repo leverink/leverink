@@ -72,4 +72,14 @@ inline bool is_valid_market_symbol(std::string_view s) {
   return true;
 }
 
+// Watchlist entries may name any market the client lists (e.g. "kPEPE-PERP"),
+// so mixed case is allowed; the character set stays strictly limited.
+inline bool is_valid_watch_symbol(std::string_view s) {
+  if (s.size() < 3 || s.size() > 24) return false;
+  for (char c : s)
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-'))
+      return false;
+  return true;
+}
+
 }  // namespace leverink

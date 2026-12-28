@@ -1,11 +1,23 @@
 // LEVERINK web client. Vanilla JS, no build step.
-// Everything shown comes from the LEVERINK API on the same origin; nothing is
-// mocked. Where the API has no data, the UI shows an empty state.
+//
+// Two data sources, never mixed up and never mocked:
+//   * LEVERINK API (same origin): accounts, watchlist, leaderboard, profiles,
+//     referrals, risk tools.
+//   * Public market data feed (FEED below): live prices, funding, volume and
+//     candles for perpetual markets. Read-only; no orders are sent anywhere.
 (() => {
   'use strict';
 
+  const FEED = {
+    http: 'https://api.hyperliquid.xyz/info',
+    ws: 'wss://api.hyperliquid.xyz/ws',
+    label: 'Hyperliquid public market data',
+  };
+  const LINKS = { x: 'https://x.com', github: 'https://github.com' };
+
   // ------------------------------------------------------------- utilities
   const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
   const app = $('#app');
   const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ESC[c]);
@@ -26,7 +38,8 @@
     renderId: 0,
   };
 
-  // Decimal strings are formatted as text (truncated, never rounded through floats).
+  // Account values arrive as decimal strings and are formatted as text
+  // (truncated, never rounded through floats).
   function num(value, dp = 2) {
     if (value === null || value === undefined || value === '') return '—';
     let s = String(value);
@@ -46,7 +59,21 @@
   const priceDp = (v) => (v === null || v === undefined ? 2 : Number(v) >= 100 ? 2 : Number(v) >= 1 ? 4 : 6);
   const short = (a) => (a ? a.slice(0, 6) + '…' + a.slice(-4) : '');
   const when = (ms) => (ms ? new Date(ms).toLocaleString() : '—');
-  const fundingPct = (v) => (v === null || v === undefined ? '—' : `<span class="${signCls(v)}">${(Number(v) * 100).toFixed(4)}%</span>`);
+
+  // Market-feed values are display-only numbers.
+  const pxDp = (n) => (n >= 1000 ? 1 : n >= 100 ? 2 : n >= 1 ? 4 : n >= 0.01 ? 5 : 8);
+  const fmtPx = (n) => (Number.isFinite(n) && n > 0 ? n.toLocaleString('en-US', { minimumFractionDigits: pxDp(n), maximumFractionDigits: pxDp(n) }) : '—');
+  const fmtUsd = (n) => {
+    if (!Number.isFinite(n)) return '—';
+    if (n >= 1e9) return '$' + (n / 1e9).toFixed(2) + 'B';
+    if (n >= 1e6) return '$' + (n / 1e6).toFixed(2) + 'M';
+    if (n >= 1e3) return '$' + (n / 1e3).toFixed(1) + 'K';
+    return '$' + n.toFixed(0);
+  };
+  const fmtPct = (n, dp = 2) => (Number.isFinite(n) ? (n > 0 ? '+' : '') + n.toFixed(dp) + '%' : '—');
+  const numCls = (n) => (!Number.isFinite(n) || n === 0 ? '' : n > 0 ? 'pos' : 'neg');
+  const symbolOf = (coin) => coin + '-PERP';
+  const coinOf = (symbol) => String(symbol).replace(/-PERP$/, '');
 
   function toast(message, bad = false) {
     const el = document.createElement('div');
@@ -60,7 +87,7 @@
     try { await navigator.clipboard.writeText(text); toast('Copied to clipboard'); } catch { toast('Could not copy', true); }
   }
 
-  // ------------------------------------------------------------------- API
+  // ---------------------------------------------------------- LEVERINK API
   async function api(method, path, body) {
     const headers = {};
     if (state.token) headers.Authorization = 'Bearer ' + state.token;
@@ -75,6 +102,215 @@
       throw err;
     }
     return data;
+  }
+
+  // ------------------------------------------------------ live market feed
+  const feed = {
+    coins: [],            // top 100 by 24h volume
+    map: new Map(),       // every listed coin by name
+    status: 'connecting', // connecting | live | reconnecting | down
+    ws: null,
+    retry: 0,
+    subs: new Map(),      // candle subscriptions
+    ready: null,
+  };
+
+  async function feedPost(body) {
+    const res = await fetch(FEED.http, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) throw new Error(`Market data request failed (${res.status})`);
+    return res.json();
+  }
+
+  async function loadUniverse() {
+    const [meta, ctxs] = await feedPost({ type: 'metaAndAssetCtxs' });
+    const all = [];
+    meta.universe.forEach((u, i) => {
+      const c = ctxs[i];
+      if (!c || u.isDelisted) return;
+      const mark = Number(c.markPx);
+      if (!(mark > 0)) return;
+      const old = feed.map.get(u.name);
+      all.push({
+        name: u.name,
+        symbol: symbolOf(u.name),
+        maxLeverage: u.maxLeverage,
+        price: old ? old.price : Number(c.midPx) || mark,
+        mark,
+        prev: Number(c.prevDayPx),
+        funding: Number(c.funding),
+        volume: Number(c.dayNtlVlm),
+        oi: Number(c.openInterest) * mark,
+      });
+    });
+    all.sort((a, b) => b.volume - a.volume);
+    all.forEach((c, i) => { c.rank = i + 1; });
+    feed.map = new Map(all.map((c) => [c.name, c]));
+    feed.coins = all.slice(0, 100);
+    if (feed.status === 'connecting' || feed.status === 'down') setFeedStatus(feed.ws && feed.ws.readyState === 1 ? 'live' : 'reconnecting');
+  }
+
+  function setFeedStatus(status) {
+    feed.status = status;
+    const el = $('#feedstatus');
+    if (!el) return;
+    const text = { live: 'Live', connecting: 'Connecting…', reconnecting: 'Reconnecting…', down: 'Market data unavailable' }[status];
+    el.className = 'feed ' + status;
+    el.textContent = `${text} · ${FEED.label}`;
+  }
+
+  const wsSend = (msg) => { if (feed.ws && feed.ws.readyState === 1) feed.ws.send(JSON.stringify(msg)); };
+
+  function wsConnect() {
+    let ws;
+    try { ws = new WebSocket(FEED.ws); } catch { setFeedStatus('reconnecting'); return; }
+    feed.ws = ws;
+    ws.onopen = () => {
+      feed.retry = 0;
+      wsSend({ method: 'subscribe', subscription: { type: 'allMids' } });
+      for (const s of feed.subs.values()) wsSend({ method: 'subscribe', subscription: s.sub });
+      if (feed.map.size) setFeedStatus('live');
+    };
+    ws.onmessage = (e) => {
+      let m;
+      try { m = JSON.parse(e.data); } catch { return; }
+      if (m.channel === 'allMids' && m.data && m.data.mids) {
+        applyMids(m.data.mids);
+      } else if (m.channel === 'candle' && m.data) {
+        const s = feed.subs.get(m.data.s + '|' + m.data.i);
+        if (s) s.cb(m.data);
+      }
+    };
+    ws.onerror = () => { try { ws.close(); } catch { /* already closed */ } };
+    ws.onclose = () => {
+      if (feed.ws === ws) feed.ws = null;
+      if (feed.map.size) setFeedStatus('reconnecting');
+      setTimeout(wsConnect, Math.min(15000, 1000 * 2 ** feed.retry++));
+    };
+  }
+
+  function applyMids(mids) {
+    for (const c of feed.map.values()) {
+      const v = Number(mids[c.name]);
+      if (v > 0) c.price = v;
+    }
+  }
+
+  function subscribeCandle(coin, interval, cb) {
+    const key = coin + '|' + interval;
+    const sub = { type: 'candle', coin, interval };
+    feed.subs.set(key, { sub, cb });
+    wsSend({ method: 'subscribe', subscription: sub });
+    return key;
+  }
+  function unsubscribeCandle(key) {
+    const s = feed.subs.get(key);
+    if (!s) return;
+    feed.subs.delete(key);
+    wsSend({ method: 'unsubscribe', subscription: s.sub });
+  }
+
+  // Repaints every live cell on the page. Cells opt in with data attributes.
+  function paintLive() {
+    for (const el of $$('[data-px]')) {
+      const c = feed.map.get(el.dataset.px);
+      if (!c) continue;
+      const text = fmtPx(c.price);
+      if (el.textContent === text) continue;
+      const last = Number(el.dataset.last);
+      el.textContent = text;
+      el.dataset.last = String(c.price);
+      if (last > 0 && last !== c.price) {
+        el.classList.remove('tick-up', 'tick-down');
+        void el.offsetWidth; // restart the flash animation
+        el.classList.add(c.price > last ? 'tick-up' : 'tick-down');
+      }
+    }
+    for (const el of $$('[data-chg]')) {
+      const c = feed.map.get(el.dataset.chg);
+      if (!c) continue;
+      const change = c.prev > 0 ? ((c.price - c.prev) / c.prev) * 100 : NaN;
+      el.textContent = fmtPct(change);
+      el.className = numCls(change);
+    }
+    for (const el of $$('[data-stat]')) {
+      const [kind, name] = el.dataset.stat.split(':');
+      const c = feed.map.get(name);
+      if (!c) continue;
+      if (kind === 'vol') el.textContent = fmtUsd(c.volume);
+      else if (kind === 'oi') el.textContent = fmtUsd(c.oi);
+      else if (kind === 'mark') el.textContent = fmtPx(c.mark);
+      else if (kind === 'fund') { el.textContent = fmtPct(c.funding * 100, 4); el.className = numCls(c.funding); }
+    }
+  }
+
+  function startFeed() {
+    feed.ready = loadUniverse().catch(() => { setFeedStatus('down'); });
+    feed.ready.then(buildTape);
+    wsConnect();
+    setInterval(paintLive, 400);
+    // Volume, funding and the 24h reference price change slowly.
+    setInterval(() => { loadUniverse().then(() => { if (!$('#tape .track')) buildTape(); }).catch(() => { if (!feed.map.size) setFeedStatus('down'); }); }, 30000);
+    // If the stream is down, keep prices moving by polling.
+    setInterval(() => {
+      if (feed.ws && feed.ws.readyState === 1) { wsSend({ method: 'ping' }); return; }
+      if (feed.map.size) feedPost({ type: 'allMids' }).then(applyMids).catch(() => {});
+    }, 5000);
+  }
+
+  function buildTape() {
+    const el = $('#tape');
+    if (!el || !feed.coins.length) return;
+    const items = feed.coins.slice(0, 24).map((c) =>
+      `<a href="/trade/${esc(c.symbol)}" data-link><b>${esc(c.name)}</b> <span data-px="${esc(c.name)}">${fmtPx(c.price)}</span> <span data-chg="${esc(c.name)}"></span></a>`).join('');
+    el.innerHTML = `<div class="track">${items}${items}</div>`;
+    paintLive();
+  }
+
+  // ----------------------------------------------------------------- chart
+  const TIMEFRAMES = [['1m', 60], ['5m', 300], ['15m', 900], ['1h', 3600], ['4h', 14400], ['1d', 86400]];
+  let chartCtl = null;
+  function destroyChart() { if (chartCtl) { chartCtl.dispose(); chartCtl = null; } }
+
+  async function mountChart(el, coin, tf, alive) {
+    destroyChart();
+    if (!window.LightweightCharts) { el.innerHTML = '<div class="empty"><b>Chart unavailable</b>The chart library did not load.</div>'; return; }
+    const secs = TIMEFRAMES.find((t) => t[0] === tf)[1];
+    const end = Date.now();
+    let rows;
+    try {
+      rows = await feedPost({ type: 'candleSnapshot', req: { coin: coin.name, interval: tf, startTime: end - 320 * secs * 1000, endTime: end } });
+    } catch {
+      if (alive()) el.innerHTML = '<div class="empty"><b>No chart data</b>Candles could not be loaded right now.</div>';
+      return;
+    }
+    if (!alive() || !el.isConnected) return;
+    el.innerHTML = '';
+    const tz = -new Date().getTimezoneOffset() * 60; // show local time on the axis
+    const dp = pxDp(coin.price);
+    const chart = window.LightweightCharts.createChart(el, {
+      autoSize: true,
+      layout: { background: { color: '#0a0613' }, textColor: '#9a8cc2', fontFamily: 'VT323, "Courier New", monospace', fontSize: 16 },
+      grid: { vertLines: { color: 'rgba(59,29,115,0.35)' }, horzLines: { color: 'rgba(59,29,115,0.35)' } },
+      rightPriceScale: { borderColor: '#3b1d73' },
+      timeScale: { borderColor: '#3b1d73', timeVisible: true, secondsVisible: false },
+      crosshair: { mode: 0 },
+    });
+    const candles = chart.addCandlestickSeries({
+      upColor: '#4ade80', downColor: '#fb7185', borderUpColor: '#4ade80', borderDownColor: '#fb7185',
+      wickUpColor: '#4ade80', wickDownColor: '#fb7185',
+      priceFormat: { type: 'price', precision: dp, minMove: 1 / 10 ** dp },
+    });
+    const volume = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: '' });
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.84, bottom: 0 } });
+    const bar = (r) => ({ time: Math.floor(r.t / 1000) + tz, open: +r.o, high: +r.h, low: +r.l, close: +r.c });
+    const vol = (r) => ({ time: Math.floor(r.t / 1000) + tz, value: +r.v, color: +r.c >= +r.o ? 'rgba(74,222,128,0.35)' : 'rgba(251,113,133,0.35)' });
+    candles.setData(rows.map(bar));
+    volume.setData(rows.map(vol));
+    chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, rows.length - 110), to: rows.length + 4 });
+    const key = subscribeCandle(coin.name, tf, (d) => {
+      try { candles.update(bar(d)); volume.update(vol(d)); } catch { /* out-of-order tick */ }
+    });
+    chartCtl = { dispose() { unsubscribeCandle(key); chart.remove(); } };
   }
 
   // ---------------------------------------------------------- UI fragments
@@ -117,20 +353,30 @@
       ? `<img class="avatar${big ? ' big' : ''}" src="${esc(identity.avatar_url)}" alt="" referrerpolicy="no-referrer" loading="lazy">`
       : blockie(address, big);
 
-  function modal(html) {
+  function modal(html, wide = false) {
     const root = $('#modal');
-    root.innerHTML = `<div class="dialog" role="dialog" aria-modal="true">${html}</div>`;
+    root.innerHTML = `<div class="dialog${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
     root.onclick = (e) => { if (e.target === root || e.target.closest('[data-close]')) closeModal(); };
     return root.firstElementChild;
   }
   function closeModal() { $('#modal').innerHTML = ''; }
 
   // ---------------------------------------------------------------- wallet
+  // Wallets installed in this browser announce themselves (EIP-6963).
   window.addEventListener('eip6963:announceProvider', (e) => {
     const d = e.detail;
     if (d && d.info && d.provider && !state.providers.some((p) => p.info.uuid === d.info.uuid)) state.providers.push(d);
   });
   window.dispatchEvent(new Event('eip6963:requestProvider'));
+
+  const POPULAR_WALLETS = [
+    ['MetaMask', 'https://metamask.io'],
+    ['Rabby', 'https://rabby.io'],
+    ['OKX Wallet', 'https://www.okx.com/web3'],
+    ['Phantom', 'https://phantom.com'],
+    ['Rainbow', 'https://rainbow.me'],
+    ['Coinbase Wallet', 'https://www.coinbase.com/wallet'],
+  ];
 
   function wallets() {
     const list = [...state.providers];
@@ -163,15 +409,27 @@
   document.addEventListener('click', () => { const m = $('#wallet .menu'); if (m) m.remove(); });
 
   function openConnect() {
-    const list = wallets();
-    const body = list.length
-      ? `<div class="list">${list.map((w, i) => `<button class="ghost" data-wallet="${i}">${w.info.icon ? `<img src="${esc(w.info.icon)}" alt="">` : ''}${esc(w.info.name)}</button>`).join('')}</div>
-         <p class="note">You will be asked to sign a message. It is free and does not send a transaction.</p>`
-      : `<p>No wallet was detected in this browser.</p>
-         <p class="dim">Install an EVM wallet extension such as MetaMask or Rabby, or open this page inside your wallet's browser, then reload.</p>`;
-    const dlg = modal(`<h2>Connect wallet</h2>${body}<div class="row" style="margin-top:14px;justify-content:flex-end"><button class="ghost" data-close>Close</button></div>`);
-    dlg.querySelectorAll('[data-wallet]').forEach((btn) => {
-      btn.onclick = () => signIn(list[Number(btn.dataset.wallet)].provider, btn);
+    const installed = wallets();
+    const have = installed.map((w) => w.info.name.toLowerCase());
+    const others = POPULAR_WALLETS.filter(([name]) => !have.some((h) => h.includes(name.toLowerCase().split(' ')[0])));
+    const dlg = modal(`<div class="wallets">
+        <div class="wl">
+          <h2>Connect a wallet</h2>
+          <h3>Installed</h3>
+          ${installed.length
+            ? installed.map((w, i) => `<button class="witem" data-wallet="${i}">${w.info.icon ? `<img src="${esc(w.info.icon)}" alt="">` : '<i class="wdot"></i>'}<span>${esc(w.info.name)}</span></button>`).join('')
+            : '<p class="dim">No wallet found in this browser.</p>'}
+          ${others.length ? `<h3>Get a wallet</h3>${others.map(([name, url]) => `<a class="witem" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><i class="wdot"></i><span>${esc(name)}</span><em>Install</em></a>`).join('')}` : ''}
+        </div>
+        <div class="wr">
+          <h2>What is a wallet?</h2>
+          <p><b>A home for your digital assets.</b><br><span class="dim">Wallets hold, send and receive assets like ETH.</span></p>
+          <p><b>A new way to log in.</b><br><span class="dim">Instead of a password, you sign a free message with your wallet. No transaction is sent and LEVERINK never sees your keys.</span></p>
+          <div class="row" style="justify-content:flex-end;margin-top:auto"><button class="ghost" data-close>Close</button></div>
+        </div>
+      </div>`, true);
+    $$('[data-wallet]', dlg).forEach((btn) => {
+      btn.onclick = () => signIn(installed[Number(btn.dataset.wallet)].provider, btn);
     });
   }
 
@@ -184,7 +442,7 @@
       const challenge = await api('POST', '/v1/auth/challenge', { address });
       const hex = '0x' + [...new TextEncoder().encode(challenge.message)].map((b) => b.toString(16).padStart(2, '0')).join('');
       const signature = await provider.request({ method: 'personal_sign', params: [hex, address] });
-      const session = await api('POST', '/v1/auth/verify', { address, signature });
+      const session = await api('POST', '/v1/auth/verify', { address, signature, message: challenge.message, ticket: challenge.ticket || '' });
       state.token = session.token;
       state.address = session.address;
       store.set('lv_token', state.token);
@@ -223,9 +481,9 @@
   async function favourites() {
     if (state.token) {
       const w = await api('GET', '/v1/watchlist');
-      return { set: new Set(w.favorites.map((m) => m.symbol)), remote: w };
+      return { set: new Set(w.favorites.map((m) => m.symbol)), recent: w.recently_viewed.map((m) => m.symbol) };
     }
-    return { set: new Set(store.get('lv_watch', [])), remote: null };
+    return { set: new Set(store.get('lv_watch', [])), recent: store.get('lv_recent', []) };
   }
 
   async function setFavourite(symbol, on) {
@@ -243,33 +501,34 @@
   }
 
   async function mergeLocalWatchlist() {
-    const local = store.get('lv_watch', []);
-    for (const symbol of local) {
-      try { await api('PUT', '/v1/watchlist/' + symbol); } catch { /* market no longer supported */ }
+    for (const symbol of store.get('lv_watch', [])) {
+      try { await api('PUT', '/v1/watchlist/' + symbol); } catch { /* not accepted */ }
     }
     store.del('lv_watch');
     store.del('lv_recent');
   }
 
-  function tickerCells(m) {
-    const t = m.ticker;
-    if (!t) return `<td>— <span class="tag mute">No feed</span></td><td>—</td><td>—</td><td>—</td>`;
-    return `<td>${num(t.mark_price, priceDp(t.mark_price))}${t.stale ? '<span class="tag warn">Stale</span>' : ''}</td>
-      <td>${signed(t.change_24h_pct, 2, '%')}</td><td>${fundingPct(t.funding_rate)}</td><td>${num(t.volume_24h, 0)}</td>`;
-  }
+  const MARKET_HEADS = ['<#', '<Market', 'Price', '24h', 'Funding / 1h', '24h volume', 'Max lev.', ''];
 
-  function marketRows(markets, favs) {
-    return markets.map((m) => `<tr>
-      <td class="l"><button class="star${favs.has(m.symbol) ? ' on' : ''}" data-star="${esc(m.symbol)}" aria-pressed="${favs.has(m.symbol)}" aria-label="Toggle ${esc(m.symbol)} in watchlist">★</button>
-        <a href="/trade/${esc(m.symbol)}" data-link>${esc(m.symbol)}</a></td>
-      ${tickerCells(m)}
-      <td>${esc(m.max_leverage)}x</td>
-      <td><a class="btn small ghost" href="/trade/${esc(m.symbol)}" data-link>Trade</a></td></tr>`).join('');
+  function coinRows(coins, favs) {
+    return coins.map((c) => {
+      const n = esc(c.name);
+      const on = favs.has(c.symbol);
+      return `<tr data-coin="${n}">
+        <td class="l dim">${c.rank}</td>
+        <td class="l"><button class="star${on ? ' on' : ''}" data-star="${esc(c.symbol)}" aria-pressed="${on}" aria-label="Toggle ${n} in watchlist">★</button>
+          <a href="/trade/${esc(c.symbol)}" data-link>${n}<span class="dim">-PERP</span></a></td>
+        <td class="px" data-px="${n}">${fmtPx(c.price)}</td>
+        <td><span data-chg="${n}"></span></td>
+        <td><span data-stat="fund:${n}"></span></td>
+        <td><span data-stat="vol:${n}"></span></td>
+        <td>${esc(c.maxLeverage)}x</td>
+        <td><a class="btn small ghost" href="/trade/${esc(c.symbol)}" data-link>Trade</a></td></tr>`;
+    }).join('');
   }
-  const MARKET_HEADS = ['<Market', 'Mark price', '24h', 'Funding', '24h volume', 'Max lev.', ''];
 
   function bindStars(root, favs, after) {
-    root.querySelectorAll('[data-star]').forEach((btn) => {
+    $$('[data-star]', root).forEach((btn) => {
       btn.onclick = async () => {
         const symbol = btn.dataset.star;
         const on = !favs.has(symbol);
@@ -278,45 +537,53 @@
           if (on) favs.add(symbol); else favs.delete(symbol);
           btn.classList.toggle('on', on);
           btn.setAttribute('aria-pressed', String(on));
-          toast(on ? `${symbol} added to watchlist` : `${symbol} removed from watchlist`);
+          toast(on ? `${coinOf(symbol)} added to watchlist` : `${coinOf(symbol)} removed from watchlist`);
           if (after) after();
         } catch (err) { toast(err.message, true); }
       };
     });
   }
 
+  const feedDown = () => panel('Markets', empty('Live market data is unavailable', 'The price feed could not be reached from this browser. Check your connection and reload.'));
+
   // ----------------------------------------------------------------- views
   async function viewMarkets(alive) {
-    const [{ markets }, favs] = await Promise.all([api('GET', '/v1/markets'), favourites()]);
+    const [favs] = await Promise.all([favourites(), feed.ready]);
     if (!alive()) return;
-    const noFeed = markets.every((m) => !m.ticker);
+    if (!feed.coins.length) { app.innerHTML = `<div class="view"><div class="head"><div><h1>Markets</h1></div></div>${feedDown()}</div>`; return; }
     app.innerHTML = `<div class="view">
-      <div class="head"><div><h1>Markets</h1><p>Perpetual markets supported on LEVERINK.</p></div></div>
-      ${panel('All markets', markets.length ? table(MARKET_HEADS, '', 'mrows') : empty('No markets', 'No markets are configured.'))}
-      ${noFeed && markets.length ? '<p class="note">No price feed is connected yet, so prices, funding and volume are blank rather than estimated.</p>' : ''}
+      <div class="head"><div><h1>Markets</h1><p>Top 100 perpetual markets by 24h volume. Prices update live.</p></div>
+        <label class="search">Search<input id="msearch" placeholder="BTC, ETH, SOL…" autocomplete="off"></label></div>
+      ${panel('', table(MARKET_HEADS, coinRows(feed.coins, favs.set), 'mrows') + '<div class="empty" id="mnone" hidden><b>No match</b>No market matches that search.</div>')}
     </div>`;
-    const body = $('#mrows');
-    if (!body) return;
-    const paint = (list) => { body.innerHTML = marketRows(list, favs.set); bindStars(body, favs.set); };
-    paint(markets);
-    state.timer = setInterval(async () => {
-      try { const fresh = await api('GET', '/v1/markets'); if (alive()) paint(fresh.markets); } catch { /* keep last */ }
-    }, 5000);
+    paintLive();
+    bindStars(app, favs.set);
+    $('#msearch').oninput = (e) => {
+      const q = e.target.value.trim().toUpperCase();
+      let shown = 0;
+      for (const tr of $$('#mrows tr')) {
+        const hit = tr.dataset.coin.toUpperCase().includes(q);
+        tr.hidden = !hit;
+        if (hit) shown++;
+      }
+      $('#mnone').hidden = shown > 0;
+    };
   }
 
   async function viewWatchlist(alive) {
-    const [{ markets }, favs] = await Promise.all([api('GET', '/v1/markets'), favourites()]);
+    const [favs] = await Promise.all([favourites(), feed.ready]);
     if (!alive()) return;
-    const bySymbol = new Map(markets.map((m) => [m.symbol, m]));
-    const favList = markets.filter((m) => favs.set.has(m.symbol));
-    const recentSymbols = favs.remote ? favs.remote.recently_viewed.map((m) => m.symbol) : store.get('lv_recent', []);
-    const recent = recentSymbols.map((s) => bySymbol.get(s)).filter(Boolean);
+    const resolve = (symbols) => symbols.map((s) => feed.map.get(coinOf(s))).filter(Boolean);
+    const favList = resolve([...favs.set]).sort((a, b) => a.rank - b.rank);
+    const recent = resolve(favs.recent);
     app.innerHTML = `<div class="view">
       <div class="head"><div><h1>Watchlist</h1><p>${state.token ? 'Saved to your account.' : 'Saved in this browser. Connect a wallet to sync it to your account.'}</p></div>
         <a class="btn ghost" href="/markets" data-link>Browse markets</a></div>
-      ${panel('Favourites', favList.length ? table(MARKET_HEADS, marketRows(favList, favs.set)) : empty('Nothing here yet', 'Press the star next to a market to add it.'))}
-      ${panel('Recently viewed', recent.length ? table(MARKET_HEADS, marketRows(recent, favs.set)) : empty('No recent markets', 'Markets you open in the trading terminal appear here.'))}
+      ${feed.map.size ? '' : feedDown()}
+      ${panel('Favourites', favList.length ? table(MARKET_HEADS, coinRows(favList, favs.set)) : empty('Nothing here yet', 'Press the star next to a market to add it.'))}
+      ${panel('Recently viewed', recent.length ? table(MARKET_HEADS, coinRows(recent, favs.set)) : empty('No recent markets', 'Markets you open in the trading terminal appear here.'))}
     </div>`;
+    paintLive();
     bindStars(app, favs.set, () => render());
   }
 
@@ -324,7 +591,7 @@
   const CALCS = {
     liquidation: {
       label: 'Liquidation', path: 'liquidation',
-      fields: [['direction', 'Direction', 'dir'], ['entry_price', 'Entry price'], ['size', 'Position size'], ['leverage', 'Leverage'], ['margin', 'or margin', 'opt']],
+      fields: [['direction', 'Direction', 'dir'], ['entry_price', 'Entry price'], ['size', 'Position size'], ['leverage', 'Leverage'], ['margin', 'or margin']],
       hint: 'Enter leverage or margin, not both.',
       out: [['estimated_liquidation_price', 'Est. liquidation price'], ['distance_from_entry_pct', 'Distance from entry', '%'], ['margin', 'Margin'], ['leverage', 'Leverage', 'x'], ['notional', 'Notional']],
     },
@@ -346,11 +613,14 @@
   };
 
   function calculators(markets, symbol) {
+    if (!markets.length) return '';
+    const covered = markets.some((m) => m.symbol === symbol);
     const options = markets.map((m) => `<option${m.symbol === symbol ? ' selected' : ''}>${esc(m.symbol)}</option>`).join('');
     return `<section class="panel" id="calc"><h2>Risk calculators <span class="tag warn">Estimates</span></h2>
       <div class="tabs">${Object.entries(CALCS).map(([k, c], i) => `<button class="ghost small${i === 0 ? ' on' : ''}" data-calc="${k}">${c.label}</button>`).join('')}</div>
       <form id="calcform" autocomplete="off"><div class="form"><label>Market<select name="market">${options}</select></label><span id="calcfields" style="display:contents"></span>
       <button type="submit">Calculate</button></div><p class="dim" id="calchint" style="margin-top:10px"></p></form>
+      ${covered ? '' : `<p class="note">The calculators currently cover ${markets.map((m) => esc(m.base)).join(', ')}.</p>`}
       <div id="calcout"></div></section>`;
   }
 
@@ -367,9 +637,9 @@
       }).join('');
       $('#calchint').textContent = c.hint || '';
       $('#calcout').innerHTML = '';
-      root.querySelectorAll('[data-calc]').forEach((b) => b.classList.toggle('on', b.dataset.calc === active));
+      $$('[data-calc]', root).forEach((b) => b.classList.toggle('on', b.dataset.calc === active));
     };
-    root.querySelectorAll('[data-calc]').forEach((b) => { b.onclick = () => { active = b.dataset.calc; paintFields(); }; });
+    $$('[data-calc]', root).forEach((b) => { b.onclick = () => { active = b.dataset.calc; paintFields(); }; });
     paintFields();
 
     $('#calcform').onsubmit = async (e) => {
@@ -399,7 +669,7 @@
           return stat(label, html);
         }).join('');
         out.innerHTML = `<div class="stats" style="margin-top:14px">${cells}</div>
-          ${placeholder ? '<p class="note bad">These numbers use PLACEHOLDER contract specs, not a real venue\'s. Do not rely on them for trading decisions.</p>' : ''}
+          ${placeholder ? '<p class="note bad">These numbers use PLACEHOLDER contract specs, not a real exchange\'s. Do not rely on them for trading decisions.</p>' : ''}
           <div class="note warn">Estimate only (model: ${esc(r.model)}).<ul>${r.assumptions.map((a) => `<li>${esc(a)}</li>`).join('')}</ul></div>
           <p class="note">Specs used — max leverage ${esc(r.spec_used.max_leverage)}x · maintenance margin ${esc(r.spec_used.maintenance_margin_rate)} · taker fee ${esc(r.spec_used.taker_fee_rate)} · maker fee ${esc(r.spec_used.maker_fee_rate)}<br>Source: ${esc(r.spec_used.source)}</p>`;
       } catch (err) {
@@ -410,6 +680,7 @@
 
   // ---- stop-loss / take-profit
   async function triggersPanel(markets, symbol) {
+    if (!markets.length) return '';
     if (!state.token) return panel('Stop-loss / take-profit', needWallet('configure stop-loss and take-profit'));
     const data = await api('GET', '/v1/risk/triggers');
     const options = markets.map((m) => `<option${m.symbol === symbol ? ' selected' : ''}>${esc(m.symbol)}</option>`).join('');
@@ -443,16 +714,16 @@
       if (size) body.size = size;
       try {
         const r = await api('POST', '/v1/risk/triggers', body);
-        toast(r.execution.supported ? 'Trigger armed' : 'Trigger saved — not armed (no execution backend)', !r.execution.supported);
+        toast(r.execution.supported ? 'Trigger armed' : 'Trigger saved — not armed, it will not execute', !r.execution.supported);
         render();
       } catch (err) { toast(err.message, true); }
     };
-    root.querySelectorAll('[data-cancel]').forEach((b) => {
+    $$('[data-cancel]', root).forEach((b) => {
       b.onclick = async () => {
         try { await api('DELETE', '/v1/risk/triggers/' + b.dataset.cancel); toast('Trigger cancelled'); render(); } catch (err) { toast(err.message, true); }
       };
     });
-    root.querySelectorAll('[data-edit]').forEach((b) => {
+    $$('[data-edit]', root).forEach((b) => {
       b.onclick = () => {
         const dlg = modal(`<h2>Edit trigger</h2><form id="editform" autocomplete="off">
           <label>Trigger price<input name="trigger_price" inputmode="decimal" value="${esc(b.dataset.price)}" required></label>
@@ -472,49 +743,61 @@
   }
 
   async function viewTrade(alive, symbolArg) {
-    const { markets } = await api('GET', '/v1/markets');
-    if (!markets.length) { app.innerHTML = `<div class="view">${panel('Trade', empty('No markets', 'No markets are configured.'))}</div>`; return; }
-    const market = markets.find((m) => m.symbol === symbolArg) || (symbolArg ? null : markets[0]);
-    if (!market) { app.innerHTML = `<div class="view">${panel('Trade', empty('Unknown market', symbolArg + ' is not supported.'))}</div>`; return; }
-    recordView(market.symbol);
-    const trig = await triggersPanel(markets, market.symbol);
+    const [{ markets }] = await Promise.all([api('GET', '/v1/markets'), feed.ready]);
     if (!alive()) return;
-    const t = market.ticker;
+    if (!feed.coins.length) { app.innerHTML = `<div class="view"><div class="head"><div><h1>Trade</h1></div></div>${feedDown()}${calculators(markets, markets[0] && markets[0].symbol)}</div>`; bindCalculators(); return; }
+    const coin = symbolArg ? feed.map.get(coinOf(symbolArg)) : feed.coins[0];
+    if (!coin) { app.innerHTML = `<div class="view">${panel('Trade', empty('Unknown market', symbolArg + ' is not listed.') + '<div class="row" style="justify-content:center"><a class="btn" href="/markets" data-link>See all markets</a></div>')}</div>`; return; }
+    recordView(coin.symbol);
+    const trig = await triggersPanel(markets, coin.symbol);
+    if (!alive()) return;
+    const n = esc(coin.name);
+    let tf = store.get('lv_tf', '15m');
+    if (!TIMEFRAMES.some((t) => t[0] === tf)) tf = '15m';
     app.innerHTML = `<div class="view">
-      <div class="head"><div><h1>${esc(market.symbol)}</h1><p>${esc(market.base)} / ${esc(market.quote)} perpetual · up to ${esc(market.max_leverage)}x</p></div>
-        <div class="row">${markets.map((m) => `<a class="btn small ghost${m.symbol === market.symbol ? ' on' : ''}" href="/trade/${esc(m.symbol)}" data-link>${esc(m.base)}</a>`).join('')}</div></div>
-      <div class="panel"><div class="stats" id="tstats"></div></div>
-      <p class="note warn" style="margin:0 0 22px">Order entry is not connected to a trading venue yet, so orders cannot be placed from this terminal. The risk tools below work now.</p>
-      ${calculators(markets, market.symbol)}
+      <div class="head"><div><h1>${n}<span class="dim">-PERP</span></h1>
+          <p class="bigpx"><span class="px" data-px="${n}">${fmtPx(coin.price)}</span> <span data-chg="${n}"></span></p></div>
+        <label class="search">Market<select id="mkt">${feed.coins.concat(coin.rank > 100 ? [coin] : []).map((c) => `<option value="${esc(c.symbol)}"${c.name === coin.name ? ' selected' : ''}>${esc(c.name)}-PERP</option>`).join('')}</select></label></div>
+      <div class="panel"><div class="stats">
+        ${stat('Mark price', `<span data-stat="mark:${n}"></span>`)}
+        ${stat('24h volume', `<span data-stat="vol:${n}"></span>`)}
+        ${stat('Open interest', `<span data-stat="oi:${n}"></span>`)}
+        ${stat('Funding / 1h', `<span data-stat="fund:${n}"></span>`)}
+        ${stat('Max leverage', esc(coin.maxLeverage) + 'x')}
+      </div></div>
+      <section class="panel"><div class="tabs" id="tfs">${TIMEFRAMES.map(([k]) => `<button class="ghost small${k === tf ? ' on' : ''}" data-tf="${k}">${k}</button>`).join('')}</div>
+        <div id="chart"><div class="loading">Loading chart</div></div>
+        <p class="dim chartnote">Times are in your local time zone. Chart by <a href="https://www.tradingview.com/" target="_blank" rel="noopener noreferrer">TradingView Lightweight Charts</a>.</p></section>
+      ${panel('Place an order', `<div class="empty"><b>Trading is not switched on yet</b>Prices and charts on this page are live, but LEVERINK is not yet connected to an exchange that can accept orders, so nothing can be bought or sold here.</div>`)}
+      ${calculators(markets, coin.symbol)}
       ${trig}
     </div>`;
-    const paint = (tk) => {
-      $('#tstats').innerHTML = [
-        stat('Mark price', tk ? num(tk.mark_price, priceDp(tk.mark_price)) + (tk.stale ? '<span class="tag warn">Stale</span>' : '') : '— <span class="tag mute">No feed</span>'),
-        stat('Index price', tk ? num(tk.index_price, priceDp(tk.index_price)) : '—'),
-        stat('24h change', tk ? signed(tk.change_24h_pct, 2, '%') : '—'),
-        stat('Funding rate', tk ? fundingPct(tk.funding_rate) : '—'),
-        stat('24h volume', tk ? num(tk.volume_24h, 0) : '—'),
-      ].join('');
-    };
-    paint(t);
+    paintLive();
     bindCalculators();
     bindTriggers();
-    state.timer = setInterval(async () => {
-      try { const m = await api('GET', '/v1/markets/' + market.symbol); if (alive()) paint(m.ticker); } catch { /* keep last */ }
-    }, 5000);
+    $('#mkt').onchange = (e) => go('/trade/' + e.target.value);
+    $$('[data-tf]').forEach((b) => {
+      b.onclick = () => {
+        tf = b.dataset.tf;
+        store.set('lv_tf', tf);
+        $$('[data-tf]').forEach((x) => x.classList.toggle('on', x === b));
+        mountChart($('#chart'), coin, tf, alive);
+      };
+    });
+    mountChart($('#chart'), coin, tf, alive);
   }
 
   async function viewPortfolio(alive) {
     const { markets } = await api('GET', '/v1/markets');
+    const first = markets[0] && markets[0].symbol;
     if (!state.token) {
       if (!alive()) return;
       app.innerHTML = `<div class="view"><div class="head"><div><h1>Portfolio</h1><p>Positions, risk alerts and protection settings.</p></div></div>
-        ${panel('Your account', needWallet('see your positions and risk alerts'))}${calculators(markets, markets[0] && markets[0].symbol)}</div>`;
+        ${panel('Your account', needWallet('see your positions and risk alerts'))}${calculators(markets, first)}</div>`;
       bindCalculators();
       return;
     }
-    const [risk, trig] = await Promise.all([api('GET', '/v1/risk/alerts'), triggersPanel(markets, markets[0] && markets[0].symbol)]);
+    const [risk, trig] = await Promise.all([api('GET', '/v1/risk/alerts'), triggersPanel(markets, first)]);
     if (!alive()) return;
     const a = risk.account;
     const alerts = risk.alerts.map((x) => `<p class="note ${x.severity === 'critical' ? 'bad' : 'warn'}"><b>${esc(x.type.replace(/_/g, ' ').toUpperCase())}</b> — ${esc(x.message)}${x.is_estimate ? ' <span class="tag warn">Estimate</span>' : ''}</p>`).join('');
@@ -525,13 +808,13 @@
     app.innerHTML = `<div class="view">
       <div class="head"><div><h1>Portfolio</h1><p>Positions, risk alerts and protection settings.</p></div>
         <a class="btn ghost" href="/trader/${esc(state.address)}" data-link>My public profile</a></div>
-      ${panel('Account', a ? `<div class="stats">${stat('Equity', num(a.equity, 2))}${stat('Margin used', num(a.margin_used, 2))}${stat('Margin utilization', pct(a.margin_utilization_pct, 2))}${stat('Effective leverage', a.effective_leverage ? num(a.effective_leverage, 2) + 'x' : '—')}</div><p class="dim" style="margin-top:10px">Snapshot from ${esc(when(a.updated_at))}</p>` : empty('No account data', 'No account snapshot has been indexed for this wallet.'))}
+      ${panel('Account', a ? `<div class="stats">${stat('Equity', num(a.equity, 2))}${stat('Margin used', num(a.margin_used, 2))}${stat('Margin utilization', pct(a.margin_utilization_pct, 2))}${stat('Effective leverage', a.effective_leverage ? num(a.effective_leverage, 2) + 'x' : '—')}</div><p class="dim" style="margin-top:10px">Snapshot from ${esc(when(a.updated_at))}</p>` : empty('No account yet', 'Balances and positions appear here once trading is switched on.'))}
       ${panel('Risk alerts', (alerts || empty('No alerts', 'Nothing is currently over a threshold.')) +
         (risk.unevaluated.length ? `<p class="note">Not evaluated (no live price): ${risk.unevaluated.map((u) => esc(u.market)).join(', ')}</p>` : '') +
         `<p class="note">${esc(risk.disclaimer)}</p>`)}
-      ${panel('Open positions', positions ? table(['<Market', 'Side', 'Size', 'Entry', 'Mark', 'Margin', 'Unrealized PnL (est.)', 'Liq. price'], positions) : empty('No open positions', 'No positions have been indexed for this wallet.'))}
+      ${panel('Open positions', positions ? table(['<Market', 'Side', 'Size', 'Entry', 'Mark', 'Margin', 'Unrealized PnL (est.)', 'Liq. price'], positions) : empty('No open positions', 'You have no open positions.'))}
       ${trig}
-      ${calculators(markets, markets[0] && markets[0].symbol)}
+      ${calculators(markets, first)}
     </div>`;
     bindCalculators();
     bindTriggers();
@@ -567,8 +850,9 @@
         <td>${pct(s.win_rate_pct, 1)}</td><td>${num(s.trades, 0)}</td></tr>`;
     }).join('');
     const tab = (value, label) => `<a class="btn small ghost${period === value ? ' on' : ''}" href="${link({ period: value })}" data-link>${label}</a>`;
+    const started = lb.data_status.sources.length > 0;
     app.innerHTML = `<div class="view">
-      <div class="head"><div><h1>Leaderboard ${dataStatusTag(lb.data_status)}</h1><p>Ranked from verified trading data only.</p></div>
+      <div class="head"><div><h1>Leaderboard ${started ? dataStatusTag(lb.data_status) : ''}</h1><p>Ranked from real, verified LEVERINK trades only.</p></div>
         <div class="row">${tab('weekly', 'Weekly')}${tab('monthly', 'Monthly')}${tab('all', 'All-time')}</div></div>
       <div class="panel"><div class="form">
         <label>Rank by<select id="f-sort">${[['pnl', 'Realized PnL'], ['volume', 'Trading volume'], ['roi', 'ROI'], ['win_rate', 'Win rate'], ['trades', 'Number of trades']].map(([v, l]) => `<option value="${v}"${sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -577,16 +861,16 @@
       </div></div>
       ${panel('', lb.rows.length
         ? table(['<Rank', '<Trader', 'Realized PnL', 'Volume', 'ROI', 'Win rate', 'Trades'], rows) + pager(lb.page, lb.total_pages, lb.total)
-        : empty('No ranked traders yet', lb.data_status.sources.length ? 'No trades match these filters in this period.' : 'No verified trades have been indexed. Rankings appear here once real trading data is connected.'))}
+        : empty('No ranked traders yet', started ? 'No trades match these filters in this period.' : 'Nobody has traded on LEVERINK yet. Rankings appear once trading is switched on — they are never filled with sample data.'))}
       ${lb.notes.map((n) => `<p class="note">${esc(n)}</p>`).join('')}
-      ${lb.data_status.complete ? '' : `<p class="note warn">${esc(lb.data_status.note || 'Statistics are incomplete.')}</p>`}
-      <p class="dim" style="margin-top:12px">Usernames and avatars are self-reported. Period starts ${lb.window_start ? esc(when(lb.window_start)) : 'at the first indexed trade'}.</p>
+      ${started && !lb.data_status.complete ? `<p class="note warn">${esc(lb.data_status.note || 'Statistics are incomplete.')}</p>` : ''}
+      <p class="dim" style="margin-top:12px">Usernames and avatars are self-reported.${lb.window_start ? ' Period started ' + esc(when(lb.window_start)) + '.' : ''}</p>
     </div>`;
     $('#f-sort').onchange = (e) => go(link({ sort: e.target.value }));
     $('#f-market').onchange = (e) => go(link({ market: e.target.value }));
     $('#f-min').onchange = (e) => go(link({ min_trades: e.target.value }));
-    app.querySelectorAll('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
-    app.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(link({ page: b.dataset.page })); });
+    $$('tr[data-href]').forEach((tr) => { tr.onclick = () => go(tr.dataset.href); });
+    $$('[data-page]').forEach((b) => { b.onclick = () => go(link({ page: b.dataset.page })); });
   }
 
   async function viewTrader(alive, address) {
@@ -605,6 +889,7 @@
     const sr = p.self_reported;
     const s = p.verified.stats;
     const url = location.origin + '/trader/' + p.address;
+    const started = p.verified.data_status.sources.length > 0;
     const tradeRows = trades.rows.map((t) => `<tr><td class="l">${esc(when(t.executed_at))}</td><td>${esc(t.market)}</td>
       <td class="${t.side === 'buy' ? 'pos' : 'neg'}">${esc(t.side)}</td><td>${num(t.price, priceDp(t.price))}</td><td>${num(t.size, 4)}</td>
       <td>${num(t.notional, 2)}</td><td>${num(t.fee, 4)}</td><td>${t.is_close ? signed(t.realized_pnl, 2) : '<span class="dim">—</span>'}</td></tr>`).join('');
@@ -618,21 +903,21 @@
       ${panel('Verified statistics', `<div class="stats">
         ${stat('Realized PnL', signed(s.realized_pnl, 2))}${stat('Trading volume', num(s.volume, 0))}${stat('Win rate', pct(s.win_rate_pct, 1))}
         ${stat('Total trades', num(s.trades, 0))}${stat('ROI', s.roi_pct === null ? '<span class="dim">n/a</span>' : signed(s.roi_pct, 2, '%'))}${stat('Fees paid', num(s.fees_paid, 2))}</div>
-        ${p.verified.data_status.complete ? '' : `<p class="note warn">${esc(p.verified.data_status.note || 'Statistics are incomplete.')}</p>`}`, dataStatusTag(p.verified.data_status))}
+        ${started && !p.verified.data_status.complete ? `<p class="note warn">${esc(p.verified.data_status.note || 'Statistics are incomplete.')}</p>` : ''}`, started ? dataStatusTag(p.verified.data_status) : '')}
       <div class="grid two">
         ${panel('Favourite markets', p.verified.favorite_markets.length
           ? table(['<Market', 'Volume', 'Trades'], p.verified.favorite_markets.map((m) => `<tr><td class="l"><a href="/trade/${esc(m.market)}" data-link>${esc(m.market)}</a></td><td>${num(m.volume, 0)}</td><td>${num(m.trades, 0)}</td></tr>`).join(''))
-          : empty('No markets yet', 'Based on verified traded volume.'))}
+          : empty('No markets yet', 'Based on real traded volume.'))}
         ${panel('Achievements', p.verified.achievements.length
           ? `<div class="badges">${p.verified.achievements.map((b) => `<div class="badge"><b>${esc(b.name)}</b><span>${esc(b.description)}</span></div>`).join('')}</div>`
-          : empty('No badges yet', 'Badges are earned from verified trading activity.'))}
+          : empty('No badges yet', 'Badges are earned from real trading activity.'))}
       </div>
       ${panel('Trading history', trades.rows.length
         ? table(['<Time', 'Market', 'Side', 'Price', 'Size', 'Notional', 'Fee', 'Realized PnL'], tradeRows) + pager(trades.page, trades.total_pages, trades.total)
-        : empty('No trades', 'No verified trades have been indexed for this wallet.'))}
+        : empty('No trades', 'This wallet has not traded on LEVERINK.'))}
     </div>`;
     $('#share').onclick = () => copy(url);
-    app.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go(`/trader/${p.address}?page=${b.dataset.page}`); });
+    $$('[data-page]').forEach((b) => { b.onclick = () => go(`/trader/${p.address}?page=${b.dataset.page}`); });
     if (own) $('#edit').onclick = () => {
       const dlg = modal(`<h2>Edit profile</h2><form id="pform" autocomplete="off">
         <label>Username<input name="username" maxlength="20" value="${esc(sr.username || '')}" placeholder="3-20 letters, digits or _"></label>
@@ -678,7 +963,7 @@
     </div>`;
     $('#cplink').onclick = () => copy(linkUrl);
     $('#cpcode').onclick = () => copy(r.code);
-    app.querySelectorAll('[data-page]').forEach((b) => { b.onclick = () => go('/rewards?page=' + b.dataset.page); });
+    $$('[data-page]').forEach((b) => { b.onclick = () => go('/rewards?page=' + b.dataset.page); });
     const bind = $('#bindform');
     if (bind) bind.onsubmit = async (e) => {
       e.preventDefault();
@@ -689,40 +974,57 @@
     };
   }
 
+  const DOCS = [
+    ['start', 'Getting started', `<p>LEVERINK is a perpetual trading ecosystem: live markets and charts, a watchlist, trader leaderboards and profiles, a referral program and risk tools.</p>
+      <ol><li>Open <a href="/markets" data-link>Markets</a> to see live prices for the top 100 perpetual markets.</li>
+      <li>Press <b>Connect wallet</b> and sign the free message to create your account.</li>
+      <li>Star markets to build your <a href="/watchlist" data-link>Watchlist</a>, and open any market to see its chart.</li></ol>`],
+    ['wallet', 'Connecting a wallet', `<ul><li>Any EVM wallet installed in your browser works (for example MetaMask, Rabby, OKX Wallet, Phantom or Rainbow).</li>
+      <li>Signing in means signing a text message. It is free, sends no transaction and cannot move funds.</li>
+      <li>LEVERINK never sees your private key or seed phrase and will never ask for them.</li>
+      <li>You stay signed in on this browser for 7 days, or until you press <b>Disconnect</b>.</li></ul>`],
+    ['markets', 'Markets and charts', `<ul><li>The Markets page lists the 100 perpetual markets with the highest 24-hour volume. Prices tick live; a green or red flash marks each move.</li>
+      <li>Each market page has a candlestick chart with 1m, 5m, 15m, 1h, 4h and 1d timeframes, plus mark price, volume, open interest, funding and maximum leverage.</li>
+      <li>Market data comes from ${esc(FEED.label)}. The status line at the bottom of every page shows whether the feed is live.</li></ul>`],
+    ['trading', 'Trading', `<p><b>Placing orders is not switched on yet.</b> A trading site needs an exchange behind it — the system that matches buyers with sellers, holds collateral and settles profit and loss. LEVERINK is not connected to one yet, so the Trade page shows live prices and charts but has no buy or sell buttons.</p>
+      <p>Nothing on this site simulates trading, and no balances, fills or positions are shown unless they are real.</p>`],
+    ['leaderboard', 'Leaderboard', `<ul><li>Weekly boards start Monday 00:00 UTC, monthly boards on the 1st, and all-time covers every trade.</li>
+      <li>Rank by realized PnL, volume, ROI, win rate or number of trades; filter by market or minimum trades.</li>
+      <li>Rankings are built only from real LEVERINK trades, so the board stays empty until trading is switched on.</li>
+      <li>ROI is shown only when margin is known for every closed trade. Otherwise it reads <code>n/a</code> — it is never estimated.</li></ul>`],
+    ['profiles', 'Trader profiles', `<ul><li>Every wallet has a shareable page at <code>/trader/0x…</code> with verified statistics, most-traded markets, badges and history.</li>
+      <li>Usernames and avatars are chosen by the owner and marked <span class="tag mute">Self-reported</span>.</li>
+      <li>Use <b>Edit profile</b> to hide your profile. Hidden traders keep their rank but show no address or name.</li></ul>`],
+    ['watchlist', 'Watchlist', `<ul><li>Press ★ on any market to track it.</li>
+      <li>Signed in, your list is saved to your account. Signed out, it is kept in this browser and merged when you connect.</li>
+      <li>Markets you open are listed under Recently viewed.</li></ul>`],
+    ['referrals', 'Referrals', `<ul><li>Each account has one referral code and link, found under <a href="/rewards" data-link>Rewards</a>.</li>
+      <li>A referrer can be set once and cannot be changed. Only trades made afterwards count.</li>
+      <li><b>Fee rebates are not active.</b> No reward rate has been set and nothing is payable until a fee-sharing mechanism is live.</li></ul>`],
+    ['risk', 'Risk tools', `<ul><li><b>Calculators</b> — liquidation price, position size, margin and PnL. Results are estimates and list their assumptions and the contract specs used.</li>
+      <li><b>Risk alerts</b> — near liquidation, high margin use, large unrealized loss and high exposure. Informational only.</li>
+      <li><b>Stop-loss / take-profit</b> — settings are saved, but they only execute when the status reads <span class="tag ok">Armed</span>. A <span class="tag warn">Not armed</span> trigger does not protect a position.</li></ul>`],
+    ['faq', 'FAQ', `<p><b>Why is the leaderboard empty?</b><br>It only counts real trades made on LEVERINK, and trading is not switched on yet.</p>
+      <p><b>Are the prices real?</b><br>Yes. They are live market prices from ${esc(FEED.label)}, not generated by LEVERINK.</p>
+      <p><b>Does connecting my wallet cost anything?</b><br>No. You sign a message; no transaction is sent.</p>
+      <p><b>Is this financial advice?</b><br>No. Leveraged trading can lose more than you expect. Nothing here is a recommendation.</p>`],
+  ];
+
   function viewDocs() {
-    app.innerHTML = `<div class="view"><div class="head"><div><h1>Docs</h1><p>How LEVERINK's ecosystem features work.</p></div></div>
-      <div class="panel docs">
-        <h2>Data you can trust</h2>
-        <ul><li>Leaderboards, profiles and referral totals are built only from verified trades indexed from the trading venue. Nothing is simulated.</li>
-          <li>When history is still loading, pages are labelled <span class="tag warn">Incomplete data</span>.</li>
-          <li>Usernames and avatars are chosen by account owners and are labelled as self-reported.</li></ul>
-        <h2>Leaderboard</h2>
-        <ul><li>Weekly boards start Monday 00:00 UTC; monthly boards start on the 1st; all-time covers every indexed trade.</li>
-          <li>Rank by realized PnL, volume, ROI, win rate or number of trades, and filter by market or minimum trades.</li>
-          <li>ROI is shown only when the venue reported margin for every closed trade. Otherwise it reads <code>n/a</code> — it is never estimated.</li></ul>
-        <h2>Trader profiles</h2>
-        <ul><li>Every wallet has a shareable page at <code>/trader/0x…</code> showing verified stats, most-traded markets, badges and history.</li>
-          <li>You can hide your profile from <b>Edit profile</b>. Hidden traders keep their rank but show no address or name.</li></ul>
-        <h2>Watchlist</h2>
-        <ul><li>Star any market to track price, 24h change, funding and volume.</li>
-          <li>Signed in, your list is saved to your account. Signed out, it is kept in this browser and merged when you connect.</li></ul>
-        <h2>Referrals</h2>
-        <ul><li>Each account has one referral code and link. A referrer can be set once.</li>
-          <li>Only trades made after the referral is applied are counted.</li>
-          <li>Fee rebates are <b>not active</b>: no reward rate is set and nothing is payable until a fee-sharing mechanism is live.</li></ul>
-        <h2>Risk tools</h2>
-        <ul><li>Liquidation, position size, margin and PnL calculators return <b>estimates</b> and list their assumptions and the contract specs used.</li>
-          <li>Risk alerts flag positions near liquidation, high margin use, large unrealized losses and high exposure. They are informational only.</li>
-          <li>Stop-loss and take-profit settings are saved, but they only execute when the status reads <span class="tag ok">Armed</span>. A <span class="tag warn">Not armed</span> trigger does not protect your position.</li></ul>
-        <h2>Signing in</h2>
-        <ul><li>Connect any EVM wallet and sign a free message. No transaction is sent and LEVERINK never sees your private key.</li></ul>
+    app.innerHTML = `<div class="view"><div class="head"><div><h1>Docs</h1><p>How LEVERINK works.</p></div></div>
+      <div class="docsgrid">
+        <nav class="panel toc" aria-label="Docs sections">${DOCS.map(([id, title]) => `<a href="#${id}" data-toc="${id}">${esc(title)}</a>`).join('')}</nav>
+        <div class="panel docs">${DOCS.map(([id, title, body]) => `<section id="doc-${id}"><h2>${esc(title)}</h2>${body}</section>`).join('')}</div>
       </div></div>`;
+    const jump = (id) => { const el = $('#doc-' + id); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+    $$('[data-toc]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); history.replaceState({}, '', '/docs#' + a.dataset.toc); jump(a.dataset.toc); }; });
+    if (location.hash) jump(location.hash.slice(1));
   }
 
   // ---------------------------------------------------------------- router
   const ROUTES = [
     [/^\/(?:markets)?$/, viewMarkets, 'markets'],
-    [/^\/trade(?:\/([A-Z0-9-]{3,24}))?$/, viewTrade, 'trade'],
+    [/^\/trade(?:\/([A-Za-z0-9-]{3,24}))?$/, viewTrade, 'trade'],
     [/^\/portfolio$/, viewPortfolio, 'portfolio'],
     [/^\/leaderboard$/, viewLeaderboard, 'leaderboard'],
     [/^\/watchlist$/, viewWatchlist, 'watchlist'],
@@ -740,10 +1042,11 @@
   async function render() {
     clearInterval(state.timer);
     state.timer = null;
+    destroyChart();
     const id = ++state.renderId;
     const alive = () => id === state.renderId;
     const match = ROUTES.map(([re, view, nav]) => ({ m: location.pathname.match(re), view, nav })).find((r) => r.m);
-    document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', !!match && a.dataset.nav === match.nav));
+    $$('#nav a[data-nav]').forEach((a) => a.classList.toggle('active', !!match && a.dataset.nav === match.nav));
     if (!match) {
       app.innerHTML = `<div class="view">${panel('Not found', empty('Page not found', 'This page does not exist.') + '<div class="row" style="justify-content:center"><a class="btn" href="/markets" data-link>Go to markets</a></div>')}</div>`;
       return;
@@ -756,7 +1059,7 @@
       app.innerHTML = `<div class="view">${panel('Something went wrong', `<p class="note bad">${esc(err.message || 'Unexpected error')}</p><div class="row" style="margin-top:12px"><button id="retry">Try again</button></div>`)}</div>`;
       $('#retry').onclick = render;
     }
-    app.querySelectorAll('[data-connect]').forEach((b) => { b.onclick = openConnect; });
+    $$('[data-connect]', app).forEach((b) => { b.onclick = openConnect; });
   }
 
   document.addEventListener('click', (e) => {
@@ -772,14 +1075,9 @@
   const ref = new URLSearchParams(location.search).get('ref');
   if (ref && /^[A-Za-z0-9]{8}$/.test(ref)) store.set('lv_ref', ref.toUpperCase());
 
-  api('GET', '/healthz').then((h) => {
-    if (h && h.data_status && !h.data_status.complete) {
-      $('#banner').textContent = h.data_status.sources.length
-        ? 'Data is still syncing — statistics are incomplete.'
-        : 'PREVIEW — no trading venue is connected yet, so prices, rankings and history are empty or incomplete.';
-    }
-  }).catch(() => {});
-
+  $$('[data-ext]').forEach((a) => { a.href = LINKS[a.dataset.ext]; });
+  setFeedStatus('connecting');
+  startFeed();
   renderWallet();
   render();
 })();

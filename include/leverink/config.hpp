@@ -45,6 +45,17 @@ struct Config {
 
   std::string database_path = "leverink.db";
 
+  // Origins the web client may call directly for public market data
+  // (added to the Content-Security-Policy connect-src directive).
+  std::vector<std::string> market_data_origins = {"https://api.hyperliquid.xyz",
+                                                  "wss://api.hyperliquid.xyz"};
+
+  // When set (>= 32 chars), sign-in is stateless: challenges and session
+  // tokens are signed with this secret instead of being stored in the
+  // database, so they work across multiple server instances. From
+  // LEVERINK_SESSION_SECRET or the file named by LEVERINK_SESSION_SECRET_FILE.
+  std::string session_secret;
+
   std::string auth_domain = "localhost";
   std::int64_t challenge_ttl_ms = 5 * 60 * 1000;
   std::int64_t session_ttl_ms = 7LL * 24 * 60 * 60 * 1000;

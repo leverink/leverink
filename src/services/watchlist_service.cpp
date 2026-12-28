@@ -7,8 +7,16 @@ using nlohmann::json;
 WatchlistService::WatchlistService(Database& db, MarketService& markets, Clock clock)
     : db_(db), markets_(markets), clock_(std::move(clock)) {}
 
+namespace {
+
+void require_symbol(std::string_view market) {
+  if (!is_valid_watch_symbol(market)) throw ApiError::bad_request("invalid market symbol");
+}
+
+}  // namespace
+
 void WatchlistService::add(std::string_view address, std::string_view market) {
-  markets_.require_market(market);
+  require_symbol(market);
   {
     auto q = db_.prepare("SELECT COUNT(*) FROM watchlist WHERE address = ?1 AND market <> ?2");
     q.bind_text(1, address).bind_text(2, market);
@@ -32,7 +40,7 @@ void WatchlistService::remove(std::string_view address, std::string_view market)
 }
 
 void WatchlistService::record_view(std::string_view address, std::string_view market) {
-  markets_.require_market(market);
+  require_symbol(market);
   Transaction tx(db_);
   db_.prepare("INSERT INTO recent_markets (address, market, viewed_at) VALUES (?1, ?2, ?3) "
               "ON CONFLICT (address, market) DO UPDATE SET viewed_at = excluded.viewed_at")
@@ -50,6 +58,16 @@ void WatchlistService::record_view(std::string_view address, std::string_view ma
   tx.commit();
 }
 
+// Markets with a server-side spec carry their ticker; any other symbol is
+// returned bare and the client joins it with its own market feed.
+json WatchlistService::entry(const std::string& symbol) {
+  try {
+    return markets_.market_json(markets_.require_market(symbol));
+  } catch (const ApiError&) {
+    return {{"symbol", symbol}, {"ticker", nullptr}, {"trade_path", "/trade/" + symbol}};
+  }
+}
+
 json WatchlistService::view(std::string_view address) {
   json favorites = json::array();
   json recent = json::array();
@@ -58,14 +76,7 @@ json WatchlistService::view(std::string_view address) {
                          "ORDER BY added_at ASC, market ASC");
     q.bind_text(1, address);
     while (q.step()) {
-      // A market removed from config stays stored but is not shown.
-      const MarketSpec* spec = nullptr;
-      try {
-        spec = &markets_.require_market(q.get_text(0));
-      } catch (const ApiError&) {
-        continue;
-      }
-      json m = markets_.market_json(*spec);
+      json m = entry(q.get_text(0));
       m["added_at"] = q.get_int(1);
       favorites.push_back(std::move(m));
     }
@@ -76,13 +87,7 @@ json WatchlistService::view(std::string_view address) {
                          "WHERE r.address = ?1 ORDER BY r.viewed_at DESC, r.market ASC");
     q.bind_text(1, address);
     while (q.step()) {
-      const MarketSpec* spec = nullptr;
-      try {
-        spec = &markets_.require_market(q.get_text(0));
-      } catch (const ApiError&) {
-        continue;
-      }
-      json m = markets_.market_json(*spec);
+      json m = entry(q.get_text(0));
       m["viewed_at"] = q.get_int(1);
       m["is_favorite"] = q.get_int(2) != 0;
       recent.push_back(std::move(m));

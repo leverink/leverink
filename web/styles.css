@@ -83,11 +83,36 @@ p { margin: 0 0 10px; }
 .menu a, .menu button { all: unset; cursor: pointer; padding: 10px 14px; color: var(--text); font-size: 21px; }
 .menu a:hover, .menu button:hover { background: var(--violet-lo); }
 
-#banner:empty { display: none; }
-#banner {
-  padding: 7px 20px; font-size: 19px; color: #1c1300; background: var(--warn);
-  border-bottom: 2px solid #92400e;
+/* ------------------------------------------------------------- live prices */
+#tape:empty { display: none; }
+#tape { overflow: hidden; border-bottom: 2px solid var(--line); background: #0a0613; }
+#tape .track { display: inline-flex; gap: 34px; padding: 6px 17px; white-space: nowrap; animation: tape 90s linear infinite; }
+#tape:hover .track { animation-play-state: paused; }
+#tape a { color: var(--text); }
+#tape b { font-weight: 400; color: var(--violet-hi); }
+@keyframes tape { to { transform: translateX(-50%); } }
+
+.px { transition: color .5s; }
+.tick-up { animation: tickup .7s steps(6); }
+.tick-down { animation: tickdown .7s steps(6); }
+@keyframes tickup { 0%, 60% { color: var(--pos); text-shadow: 0 0 8px rgba(74, 222, 128, .6); } }
+@keyframes tickdown { 0%, 60% { color: var(--neg); text-shadow: 0 0 8px rgba(251, 113, 133, .6); } }
+.bigpx { font-size: 34px; color: var(--text) !important; margin-top: 10px !important; }
+.bigpx span + span { font-size: 24px; margin-left: 10px; }
+
+#chart { height: 460px; border: 2px solid var(--line); background: #0a0613; }
+.chartnote { margin: 10px 0 0; font-size: 18px; }
+.search { min-width: 220px; }
+tr[hidden] { display: none; }
+
+.foot {
+  max-width: 1180px; margin: 0 auto; padding: 0 20px 34px; display: flex; gap: 8px 22px; flex-wrap: wrap;
+  font-size: 18px; align-items: center;
 }
+.feed::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 8px; background: var(--dim); }
+.feed.live::before { background: var(--pos); animation: blink 1.6s steps(2) infinite; }
+.feed.reconnecting::before, .feed.connecting::before { background: var(--warn); }
+.feed.down::before { background: var(--neg); }
 
 /* ------------------------------------------------------------------ layout */
 main { max-width: 1180px; margin: 0 auto; padding: 26px 20px 80px; }
@@ -241,3 +266,38 @@ label.check { display: flex; align-items: center; text-transform: none; color: v
 
 /* Tables inside half-width panels shrink instead of scrolling. */
 .grid.two table { min-width: 0; }
+
+/* ----------------------------------------------------------- wallet dialog */
+.dialog.wide { width: min(760px, 100%); padding: 0; }
+.wallets { display: grid; grid-template-columns: 290px 1fr; }
+.wl { padding: 18px; border-right: 2px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.wr { padding: 18px; display: flex; flex-direction: column; gap: 6px; background: var(--panel-2); }
+.wallets h3 { font-size: 9px; color: var(--violet); margin: 12px 0 4px; text-transform: uppercase; }
+.witem {
+  all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 8px 10px; border: 2px solid transparent; color: var(--text); font-family: var(--body); font-size: 23px;
+}
+.witem:hover { background: var(--violet-lo); border-color: var(--violet); color: #fff; }
+.witem:disabled { opacity: .5; cursor: wait; }
+.witem img, .wdot { width: 28px; height: 28px; flex: none; }
+.wdot { display: block; background: var(--violet-lo); border: 2px solid var(--violet); }
+.witem em { margin-left: auto; font-style: normal; font-family: var(--pixel); font-size: 7px; color: var(--dim); }
+
+/* -------------------------------------------------------------------- docs */
+.docsgrid { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 22px; align-items: start; }
+.toc { position: sticky; top: 84px; display: flex; flex-direction: column; padding: 8px; }
+.toc a { padding: 7px 10px; color: var(--dim); }
+.toc a:hover { background: var(--violet-lo); color: #fff; }
+.docs section { scroll-margin-top: 90px; margin-bottom: 26px; }
+.docs section:last-child { margin-bottom: 0; }
+.docs h2 { margin: 0 0 10px; }
+.docs ol, .docs ul { padding-left: 22px; margin: 0 0 10px; }
+
+@media (max-width: 860px) {
+  .wallets { grid-template-columns: 1fr; }
+  .wl { border-right: 0; border-bottom: 2px solid var(--line); }
+  .docsgrid { grid-template-columns: 1fr; }
+  .toc { position: static; flex-direction: row; flex-wrap: wrap; }
+  #chart { height: 340px; }
+  .bigpx { font-size: 28px; }
+}
