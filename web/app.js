@@ -1918,7 +1918,7 @@
 
   $$('[data-ext]').forEach((a) => { a.href = LINKS[a.dataset.ext]; });
   // Token contract address, shown in the menu. Clicking copies the full address.
-  const CA = '0xf01277462C14512eb85672f871497716F97F3068';
+  const CA = '-----';
   const caBtn = $('#cabtn');
   if (caBtn) {
     $('#catext').textContent = CA.slice(0, 6) + '…' + CA.slice(-4);
