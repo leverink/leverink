@@ -464,6 +464,7 @@
 
   function openWalletList() {
     const installed = wallets();
+    const isTouch = window.matchMedia('(pointer: coarse)').matches;
     const have = installed.map((w) => w.info.name.toLowerCase());
     const others = POPULAR_WALLETS.filter(([name]) => !have.some((h) => h.includes(name.toLowerCase().split(' ')[0])));
     const dlg = modal(`<div class="wallets">
@@ -472,7 +473,7 @@
           <h3>Installed</h3>
           ${installed.length
             ? installed.map((w, i) => `<button class="witem" data-wallet="${i}">${w.info.icon ? `<img src="${esc(w.info.icon)}" alt="">` : '<i class="wdot"></i>'}<span>${esc(w.info.name)}</span></button>`).join('')
-            : '<p class="dim">No wallet found in this browser.</p>'}
+            : `<p class="dim">No wallet found in this browser.</p>${isTouch ? `<p class="note">On a phone, open this site inside your wallet app's own browser (for example MetaMask, OKX Wallet, Rabby or Phantom), then press Connect wallet there.</p><a class="witem" href="https://metamask.app.link/dapp/${esc(location.host + location.pathname)}"><i class="wdot"></i><span>Open in MetaMask app</span></a>` : ''}`}
           ${others.length ? `<h3>Get a wallet</h3>${others.map(([name, url]) => `<a class="witem" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><i class="wdot"></i><span>${esc(name)}</span><em>Install</em></a>`).join('')}` : ''}
         </div>
         <div class="wr">
@@ -1819,13 +1820,14 @@
     const prev = DOC_PAGES[index - 1], next = DOC_PAGES[index + 1];
     app.innerHTML = `<div class="view"><div class="docsgrid">
       <nav class="panel toc" aria-label="Docs pages">${DOCS.map(([group, pages]) => `<h3>${esc(group)}</h3>${pages.map(([slug, title]) => `<a href="/docs/${slug}" data-link class="${slug === page.slug ? 'on' : ''}">${esc(title)}</a>`).join('')}`).join('')}</nav>
-      <article class="panel docs"><p class="crumb">${esc(page.group)}</p><h1>${esc(page.title)}</h1><p class="lead">${esc(page.lead)}</p>${page.body}
+      <article class="panel docs"><label class="docpick">Docs page<select id="docpick">${DOCS.map(([group, pages]) => `<optgroup label="${esc(group)}">${pages.map(([slug, title]) => `<option value="${slug}"${slug === page.slug ? ' selected' : ''}>${esc(title)}</option>`).join('')}</optgroup>`).join('')}</select></label><p class="crumb">${esc(page.group)}</p><h1>${esc(page.title)}</h1><p class="lead">${esc(page.lead)}</p>${page.body}
         <div class="docnav">${prev ? `<a href="/docs/${prev.slug}" data-link><small>Previous</small>${esc(prev.title)}</a>` : ''}${next ? `<a class="next" href="/docs/${next.slug}" data-link><small>Next</small>${esc(next.title)}</a>` : ''}</div></article>
       <aside class="onpage" aria-label="On this page"><h3>ON THIS PAGE</h3><div id="onpage"></div></aside></div></div>`;
     const heads = $$('.docs section > h2');
     heads.forEach((h, i) => { h.parentElement.id = 'sec-' + i; });
     $('#onpage').innerHTML = heads.map((h, i) => `<a href="#sec-${i}" data-sec="${i}">${esc(h.textContent)}</a>`).join('');
     $$('[data-sec]').forEach((a) => { a.onclick = (e) => { e.preventDefault(); $('#sec-' + a.dataset.sec).scrollIntoView({ behavior: 'smooth', block: 'start' }); }; });
+    $('#docpick').onchange = (e) => { history.pushState({}, '', '/docs/' + e.target.value); render(); };
     window.scrollTo(0, 0);
   }
 
@@ -1915,6 +1917,25 @@
   if (ref && /^[A-Za-z0-9]{8}$/.test(ref)) store.set('lv_ref', ref.toUpperCase());
 
   $$('[data-ext]').forEach((a) => { a.href = LINKS[a.dataset.ext]; });
+  // Token contract address, shown in the menu. Clicking copies the full address.
+  const CA = '0xf01277462C14512eb85672f871497716F97F3068';
+  const caBtn = $('#cabtn');
+  if (caBtn) {
+    $('#catext').textContent = CA.slice(0, 6) + '…' + CA.slice(-4);
+    caBtn.setAttribute('aria-label', 'Copy contract address ' + CA);
+    caBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(CA);
+      } catch { // older browsers and non-secure pages
+        const t = document.createElement('textarea');
+        t.value = CA; t.style.position = 'fixed'; t.style.opacity = '0';
+        document.body.appendChild(t); t.select();
+        try { document.execCommand('copy'); } catch { t.remove(); toast('Could not copy. Address: ' + CA, true); return; }
+        t.remove();
+      }
+      toast('Contract address copied: ' + CA);
+    };
+  }
   setFeedStatus('connecting');
   startFeed();
   renderWallet();
